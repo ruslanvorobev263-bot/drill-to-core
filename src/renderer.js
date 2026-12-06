@@ -44,18 +44,23 @@ function drawSoftVolumetricBeam(ctx, x0, y0, x1, y1, rStart, rEnd, rgbStr, inten
 }
 
 // ============================================================================
-// 1. БЕСШОВНАЯ ВОРОНОГО-ТЕКСТУРА ЦЕЛЬНОЙ СКАЛЬНОЙ ПОРОДЫ (384x384 px на слой)
+// 1. БЕСШОВНАЯ ВОРОНОГО-ТЕКСТУРА ЦЕЛЬНОЙ СКАЛЬНОЙ ПОРОДЫ + 3D-КАРТЫ НОРМАЛЕЙ (384x384 px на слой)
 // ============================================================================
 const layerRockCache = new Map();
+const layerNormalCache = new Map();
 let cavernBackNormal = null;
 let cavernBackHot = null;
+let cavernNormalMapNormal = null;
+let cavernNormalMapHot = null;
 
-function createVoronoiRockCanvas(layer, isCavernBg = false, isHotBg = false) {
+function createVoronoiRockData(layer, isCavernBg = false, isHotBg = false) {
   const S = CHUNK_PX / PX; // 192x192 пикселя (PX = 2 -> 384x384 px, бесшовно по X и Y)
   const off = document.createElement('canvas');
   off.width = CHUNK_PX;
   off.height = CHUNK_PX;
   const octx = off.getContext('2d');
+  // 3D-карта нормалей [nx, ny, nz, ao] на каждый тексель 192x192 для динамического 3D-освещения
+  const normalData = new Float32Array(S * S * 4);
 
   const numPts = isCavernBg ? 26 : 44;
   let seed = isCavernBg
@@ -74,6 +79,9 @@ function createVoronoiRockCanvas(layer, isCavernBg = false, isHotBg = false) {
       tone: (rand() - 0.5) * 0.35,
       tiltX: 0.55 + rand() * 0.4,
       tiltY: 0.45 + rand() * 0.5,
+      // 3D-наклон грани камня в пространстве (для живых бликов при вращении фары)
+      facetX: (rand() - 0.5) * 0.95,
+      facetY: (rand() - 0.5) * 0.95,
     });
   }
 
@@ -98,6 +106,7 @@ function createVoronoiRockCanvas(layer, isCavernBg = false, isHotBg = false) {
   const imgData = octx.createImageData(CHUNK_PX, CHUNK_PX);
   const data = imgData.data;
   const bayer = [0, 2, 3, 1];
+  const crackThreshold = isCavernBg ? 1.4 : 1.75;
 
   for (let py = 0; py < S; py++) {
     for (let px = 0; px < S; px++) {
@@ -133,8 +142,49 @@ function createVoronoiRockCanvas(layer, isCavernBg = false, isHotBg = false) {
       const invD = 1 / Math.max(3, d1);
       const light = (-bestDx * bestP.tiltX - bestDy * bestP.tiltY) * invD + bestP.tone + dither;
 
+      // Расчёт 3D-нормали (nx, ny, nz) и чёткой пиксельной фактуры породы (ao) в 1:1 сетке PX = 2
+      const nOff = (py * S + px) * 4;
+      const dirX = bestDx * invD;
+      const dirY = bestDy * invD;
+      const hTex = ((px * 374761393 + py * 668265263) ^ (px * 127)) & 255;
+      const microGrain = (((hTex & 15) / 15) - 0.5) * 0.24;
+      const bayerStep = (bayer[((py & 1) << 1) | (px & 1)] - 1.5) * 0.08;
+
+      let nx, ny, nz, ao;
+      if (edge < crackThreshold) {
+        // Глубокая резкая трещина между каменными блоками — чёткое тёмное AO
+        nx = dirX * 0.72;
+        ny = dirY * 0.72;
+        nz = 0.42;
+        ao = isMagma ? 0.58 : 0.14;
+      } else if (edge < 4.0) {
+        // Чёткая 3D-фаска края камня (ловит резкие пиксельные блики от фары!)
+        const bevel = 1 - (edge - crackThreshold) / (4.0 - crackThreshold);
+        nx = dirX * (0.48 + bevel * 0.8) + bestP.facetX * 0.36;
+        ny = dirY * (0.48 + bevel * 0.8) + bestP.facetY * 0.36;
+        nz = 0.76 - bevel * 0.22;
+        ao = 0.9 + bevel * 0.28 + microGrain * 0.7 + bayerStep;
+      } else {
+        // Выпуклая 3D-грань породы с сохранённой пиксельной зернистостью и вкраплениями минералов
+        nx = dirX * 0.3 + bestP.facetX * 0.56 + microGrain * 0.45;
+        ny = dirY * 0.3 + bestP.facetY * 0.56 - microGrain * 0.35;
+        nz = 0.86;
+        let texTone = light > 0.36 ? 1.12 : light < -0.22 ? 0.76 : 0.94;
+        if (!isCavernBg) {
+          if (hTex === 7) texTone = 1.38; // Искорка минерала — яркий пиксельный блик!
+          else if (hTex === 19 || hTex === 20) texTone = 1.18; // Прожилка породы
+          else if (hTex === 41 || hTex === 42) texTone = 0.68; // Тёмная пора камня
+        }
+        ao = texTone + microGrain + bayerStep;
+      }
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      normalData[nOff] = nx / nLen;
+      normalData[nOff + 1] = ny / nLen;
+      normalData[nOff + 2] = nz / nLen;
+      normalData[nOff + 3] = Math.max(0.12, Math.min(1.42, ao));
+
       let rgb;
-      if (edge < (isCavernBg ? 1.4 : 1.75)) {
+      if (edge < crackThreshold) {
         if (isMagma && (px + py * 3) % 5 !== 0) {
           rgb = edge < 0.9 ? cFleck : cVein;
         } else {
@@ -172,23 +222,43 @@ function createVoronoiRockCanvas(layer, isCavernBg = false, isHotBg = false) {
   }
 
   octx.putImageData(imgData, 0, 0);
-  return off;
+  return { canvas: off, normals: { size: S, data: normalData } };
 }
 
 function getLayerRockCanvas(lIdx) {
   if (layerRockCache.has(lIdx)) return layerRockCache.get(lIdx);
-  const canvas = createVoronoiRockCanvas(LAYERS[lIdx], false, false);
+  const { canvas, normals } = createVoronoiRockData(LAYERS[lIdx], false, false);
   layerRockCache.set(lIdx, canvas);
+  layerNormalCache.set(lIdx, normals);
   return canvas;
+}
+
+export function getLayerNormalMap(lIdx) {
+  if (layerNormalCache.has(lIdx)) return layerNormalCache.get(lIdx);
+  getLayerRockCanvas(lIdx);
+  return layerNormalCache.get(lIdx);
 }
 
 function getCavernBackCanvas(isHot) {
   if (isHot) {
-    if (!cavernBackHot) cavernBackHot = createVoronoiRockCanvas(LAYERS[5], true, true);
+    if (!cavernBackHot) {
+      const { canvas, normals } = createVoronoiRockData(LAYERS[5], true, true);
+      cavernBackHot = canvas;
+      cavernNormalMapHot = normals;
+    }
     return cavernBackHot;
   }
-  if (!cavernBackNormal) cavernBackNormal = createVoronoiRockCanvas(LAYERS[0], true, false);
+  if (!cavernBackNormal) {
+    const { canvas, normals } = createVoronoiRockData(LAYERS[0], true, false);
+    cavernBackNormal = canvas;
+    cavernNormalMapNormal = normals;
+  }
   return cavernBackNormal;
+}
+
+export function getCavernNormalMap(isHot) {
+  getCavernBackCanvas(isHot);
+  return isHot ? cavernNormalMapHot : cavernNormalMapNormal;
 }
 
 // ============================================================================
@@ -1241,9 +1311,9 @@ function drawOreDeposit(ctx, dep, exposed, now) {
 }
 
 // ============================================================================
-// 7. ТЯЖЁЛЫЙ БУР И МЯГКОЕ РАССЕЯННОЕ ПОДЗЕМНОЕ ОСВЕЩЕНИЕ
+// 7. ТЯЖЁЛЫЙ БУР С ПРОМЫШЛЕННЫМИ 3D-ФАРАМИ И ПОДСВЕТКОЙ ШНЕКА
 // ============================================================================
-export function renderDrill(ctx, drill, underground) {
+export function renderDrill(ctx, drill, lightPower = 0) {
   const now = performance.now();
   const facingLeft = Math.cos(drill.angle) < -0.05;
 
@@ -1267,10 +1337,13 @@ export function renderDrill(ctx, drill, underground) {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(img, ox, oy, drawW, drawH);
 
-    // Анимированный блик вращения витков шнека
-    if (drill.isDrilling || Math.abs(drill.bitSpin) > 0) {
+    // Анимированный блик вращения витков шнека (усиливается тёплым 3D-отблеском от включённой фары!)
+    if (drill.isDrilling || Math.abs(drill.bitSpin) > 0 || lightPower > 0.05) {
       const phase = ((drill.bitSpin * 3) % 14 + 14) % 14;
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+      const glintAlpha = 0.34 + lightPower * 0.28;
+      ctx.fillStyle = lightPower > 0.1
+        ? `rgba(255, 245, 214, ${glintAlpha.toFixed(3)})`
+        : 'rgba(226, 232, 240, 0.42)';
       for (let i = 0; i < 4; i++) {
         const bx = ox + 124 + i * 15 + phase * 0.4;
         const halfH = Math.max(3, 17 - i * 4);
@@ -1286,22 +1359,61 @@ export function renderDrill(ctx, drill, underground) {
     ctx.fillRect(24, -18, 44, 36);
   }
 
-  // --- МЯГКОЕ РАССЕЯННОЕ ОСВЕЩЕНИЕ БУРА (БЕЗ РЕЗКИХ ГРАНИЦ!) ---
+  // --- ФИЗИЧЕСКИЙ КОРПУС ПРОМЫШЛЕННЫХ ФАР НА БУРЕ (ВЫКЛ НА ПОВЕРХНОСТИ / ВКЛ ПОД ЗЕМЛЁЙ) ---
+  // 1. Основная 3D-фара на переднем козырьке кабины (16..24, -26..-16)
+  const hx = 14 + vibX;
+  const hy = -25 + vibY;
+  ctx.fillStyle = '#090b10';
+  ctx.fillRect(hx - 2, hy - 1, 10, 10);
+  ctx.fillStyle = '#3f444f';
+  ctx.fillRect(hx - 1, hy, 8, 8);
+  ctx.fillStyle = '#6b7280';
+  ctx.fillRect(hx, hy, 6, 2);
+  // Стекло линзы основной фары
+  if (lightPower > 0.05) {
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(hx + 5, hy + 1, 3, 6);
+    ctx.fillStyle = '#fffbeb';
+    ctx.fillRect(hx + 6, hy + 2, 2, 4);
+  } else {
+    ctx.fillStyle = '#273142';
+    ctx.fillRect(hx + 5, hy + 1, 3, 6);
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(hx + 6, hy + 2, 1, 2);
+  }
+
+  // 2. Вспомогательная рабочая фара на переднем бампере (18..24, -6..2)
+  const sx = 17 + vibX;
+  const sy = -5 + vibY;
+  ctx.fillStyle = '#090b10';
+  ctx.fillRect(sx - 1, sy - 1, 8, 7);
+  ctx.fillStyle = '#474c57';
+  ctx.fillRect(sx, sy, 6, 5);
+  if (lightPower > 0.05) {
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(sx + 4, sy + 1, 2, 3);
+  } else {
+    ctx.fillStyle = '#273142';
+    ctx.fillRect(sx + 4, sy + 1, 2, 3);
+  }
+
+  // --- ЛОКАЛЬНЫЕ ОГНИ НА КОРПУСЕ БУРА ---
   ctx.globalCompositeOperation = 'lighter';
 
-  if (underground) {
-    // Источник фары на кабине
-    const lampHalo = ctx.createRadialGradient(26, -18, 2, 26, -18, 30);
-    lampHalo.addColorStop(0, 'rgba(255, 253, 230, 0.9)');
-    lampHalo.addColorStop(0.45, 'rgba(254, 240, 170, 0.3)');
-    lampHalo.addColorStop(1, 'rgba(254, 240, 170, 0)');
-    ctx.fillStyle = lampHalo;
+  // Тёплый 3D-рефлекс от включённой фары вдоль верхней кромки вращающегося титанового шнека
+  if (lightPower > 0.05) {
+    const augerRim = ctx.createLinearGradient(ox + 122, oy + 42, ox + drawW, oy + 62);
+    augerRim.addColorStop(0, `rgba(255, 245, 200, ${(0.34 * lightPower).toFixed(3)})`);
+    augerRim.addColorStop(0.55, `rgba(255, 224, 150, ${(0.18 * lightPower).toFixed(3)})`);
+    augerRim.addColorStop(1, 'rgba(255, 210, 120, 0)');
+    ctx.fillStyle = augerRim;
     ctx.beginPath();
-    ctx.arc(26, -18, 30, 0, Math.PI * 2);
+    ctx.moveTo(ox + 122, oy + 40);
+    ctx.lineTo(ox + drawW - 2, oy + 59);
+    ctx.lineTo(ox + drawW - 6, oy + 66);
+    ctx.lineTo(ox + 122, oy + 54);
+    ctx.closePath();
     ctx.fill();
-
-    // Плавный объёмный рассеянный свет фары без жёстких треугольных краёв
-    drawSoftVolumetricBeam(ctx, 30, -16, 255, -8, 20, 118, '255, 244, 200', 0.145, 13);
   }
 
   // Тёплое свечение из кабины пилота
@@ -1352,13 +1464,13 @@ export function renderUndergroundAtmosphere(ctx, w, h, drillY) {
   const vGrad = ctx.createRadialGradient(
     w * 0.5,
     h * 0.5,
-    Math.min(w, h) * 0.26,
+    Math.min(w, h) * 0.3,
     w * 0.5,
     h * 0.5,
-    Math.max(w, h) * 0.72
+    Math.max(w, h) * 0.74
   );
   vGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vGrad.addColorStop(1, `rgba(3, 5, 11, ${(0.48 * depthFade).toFixed(3)})`);
+  vGrad.addColorStop(1, `rgba(3, 5, 11, ${(0.38 * depthFade).toFixed(3)})`);
   ctx.fillStyle = vGrad;
   ctx.fillRect(0, 0, w, h);
 }

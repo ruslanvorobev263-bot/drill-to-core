@@ -101,6 +101,19 @@ class SoundEngine {
   playEmptyFuel() {
     this.playTone({ freq: 240, endFreq: 110, duration: 0.28, type: 'sawtooth', volume: 0.14 });
   }
+
+  playLightToggle(turningOn) {
+    if (this.muted || !this.ctx) return;
+    if (turningOn) {
+      // Щелчок реле + короткий мягкий импульс розжига 3D-прожектора
+      this.playTone({ freq: 920, endFreq: 340, duration: 0.035, type: 'square', volume: 0.045 });
+      setTimeout(() => {
+        this.playTone({ freq: 185, endFreq: 265, duration: 0.11, type: 'sine', volume: 0.05 });
+      }, 36);
+    } else {
+      this.playTone({ freq: 480, endFreq: 210, duration: 0.032, type: 'triangle', volume: 0.04 });
+    }
+  }
 }
 
 export const audio = new SoundEngine();

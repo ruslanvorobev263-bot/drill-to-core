@@ -24,6 +24,7 @@ import {
   renderDrill,
   renderUndergroundAtmosphere,
 } from './renderer.js';
+import { DrillLighting3D } from './lighting3d.js';
 import { loadSprites } from './sprites.js';
 
 export class Game {
@@ -37,6 +38,8 @@ export class Game {
 
     this.world = new World();
     this.effects = new Effects();
+    this.lighting = new DrillLighting3D();
+    this.lighting.onToggle = (isOn) => audio.playLightToggle(isOn);
     this.input = new InputController(canvas);
 
     this.input.onAnyGesture = () => audio.init();
@@ -360,7 +363,8 @@ export class Game {
     if (this.breakSoundCooldown > 0) this.breakSoundCooldown -= dt;
 
     if (this.state !== 'PLAYING') {
-      // Плавная камера даже на паузе
+      // Плавная камера и 3D-свет даже на паузе/при возврате на базу
+      this.lighting.update(dt, this.drill);
       this.camera.x += (this.drill.x - this.camera.x) * Math.min(1, dt * 8);
       this.camera.y += (this._getTargetCameraY() - this.camera.y) * Math.min(1, dt * 6);
       return;
@@ -436,6 +440,9 @@ export class Game {
       audio.playSell();
       this.effects.spawnFloatingText(this.drill.x, this.drill.y - 30, '🌋 ЯДРО ДОСТИГНУТО! +2000 🪙', '#fde047');
     }
+
+    // Обновляем 3D-освещение бура (автоматическое включение под землёй и выключение на поверхности)
+    this.lighting.update(dt, this.drill);
 
     // Камера (на поверхности выше, при спуске в шахту плавно следует за буром)
     this.camera.x += (this.drill.x - this.camera.x) * Math.min(1, dt * 8);
@@ -600,6 +607,9 @@ export class Game {
     const camTop = camCenterY - halfH;
     const camBottom = camCenterY + halfH;
 
+    // Подготавливаем единый 3D-рейкаст и карту нормалей для бура на текущий кадр
+    this.lighting.prepareFrame(this.world, this.drill);
+
     renderSky(ctx, w, h, camCenterX, camTop, zoom);
 
     ctx.save();
@@ -616,8 +626,34 @@ export class Game {
     // Поверхность: объёмные скалистые горы, Купол, Копёр, Заправка и реалистичный свет
     renderSurface(ctx, this.spawnX, camCenterX);
 
-    // Тяжёлый бур игрока с фарой, маячком и вспышкой бурения
-    renderDrill(ctx, this.drill, this.isUnderground());
+    // 3D-освещение Пасс 1: подземный сумрак и реальные рейкастовые тени (строго ниже y = 0)
+    this.lighting.renderUndergroundDarkness(
+      ctx,
+      this.world,
+      this.drill,
+      this.spawnX,
+      camLeft,
+      camTop,
+      camRight,
+      camBottom
+    );
+
+    // 3D-освещение Пасс 2: рельефное освещение породы по 3D-картам нормалей + Blinn-Phong блики
+    this.lighting.render3DReliefLighting(ctx, camLeft, camTop, camRight, camBottom);
+
+    // Тяжёлый бур игрока с промышленными 3D-фарами, маячком и вспышкой бурения
+    renderDrill(ctx, this.drill, this.lighting.getPower());
+
+    // 3D-освещение Пасс 3: объёмный конус прожектора, отскок от стен, пылинки и 3D-блики руд
+    this.lighting.renderVolumetricAndGlints(
+      ctx,
+      this.world,
+      this.drill,
+      camLeft,
+      camTop,
+      camRight,
+      camBottom
+    );
 
     // Частицы (искры, дым, осколки) и всплывающий текст
     this.effects.render(ctx);
