@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Бур до ядра</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Верхний HUD -->
+    <header id="hud-top">
+      <div class="hud-group">
+        <div class="stat-pill money" title="Монеты">
+          <span class="coin-dot"></span>
+          <span id="ui-money">0</span>
+        </div>
+        <div class="stat-pill depth" title="Глубина">
+          <span class="stat-label">ГЛУБИНА</span>
+          <span id="ui-depth">0 м</span>
+          <span class="stat-sub" id="ui-max-depth">(рек: 0 м)</span>
+        </div>
+      </div>
+
+      <div class="hud-bars">
+        <div class="bar-wrap" title="Топливо">
+          <div class="bar-label">
+            <span>ТОПЛИВО</span>
+            <span id="ui-fuel-text">100 / 100</span>
+          </div>
+          <div class="bar-track">
+            <div id="ui-fuel-fill" class="bar-fill fuel"></div>
+          </div>
+        </div>
+
+        <div class="bar-wrap" title="Грузовой отсек">
+          <div class="bar-label">
+            <span>ГРУЗ</span>
+            <span id="ui-cargo-text">0 / 10</span>
+          </div>
+          <div class="bar-track">
+            <div id="ui-cargo-fill" class="bar-fill cargo"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button id="btn-mute" class="icon-btn" title="Звук" aria-label="Звук">🔊</button>
+        <button id="btn-refuel-ad" class="action-btn ad-btn hidden" title="Дозаправка за рекламу">
+          Дозаправка <span class="ad-tag">[Реклама]</span>
+        </button>
+        <button id="btn-return-base" class="action-btn base-btn hidden">
+          На базу
+        </button>
+        <button id="btn-open-upgrades" class="action-btn upgrade-btn">
+          База
+        </button>
+      </div>
+    </header>
+
+    <!-- Индикатор текущего слоя -->
+    <div id="layer-badge" class="layer-badge">Поверхность — База</div>
+
+    <!-- Подсказка управления для ПК (скрывается на тач-устройствах) -->
+    <div id="controls-hint" class="controls-hint">
+      WASD / Стрелки или Мышь — бурить • B — на базу
+    </div>
+
+    <!-- Виртуальный тач-стик для мобильных -->
+    <div id="touch-joystick" class="touch-joystick hidden">
+      <div class="joystick-base">
+        <div id="joystick-knob" class="joystick-knob"></div>
+      </div>
+    </div>
+
+    <!-- Панель базы / улучшений -->
+    <section id="modal-base" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h2>Буровая база</h2>
+            <p class="modal-subtitle">Продавайте руду и улучшайте технику</p>
+          </div>
+          <button id="btn-close-base" class="close-btn" aria-label="Закрыть">✕</button>
+        </div>
+
+        <!-- Блок продажи груза (если есть руда) -->
+        <div id="cargo-sell-box" class="cargo-sell-box hidden">
+          <div class="sell-info">
+            <div class="sell-title">Добытая руда готова к продаже</div>
+            <div id="sell-breakdown" class="sell-breakdown"></div>
+          </div>
+          <div class="sell-actions">
+            <button id="btn-sell-normal" class="primary-btn">
+              Продать (<span id="sell-value">0</span>)
+            </button>
+            <button id="btn-sell-x2" class="ad-btn big-ad-btn">
+              Продать x2 (<span id="sell-value-x2">0</span>)
+            </button>
+          </div>
+        </div>
+
+        <!-- Сетка улучшений -->
+        <div id="upgrades-grid" class="upgrades-grid"></div>
+
+        <div class="modal-footer">
+          <button id="btn-start-dig" class="primary-btn full-width">
+            В шахту!
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Модалка «Топливо закончилось» -->
+    <section id="modal-out-of-fuel" class="modal-overlay hidden">
+      <div class="modal-card compact">
+        <h2>⛽ Топливо на нуле!</h2>
+        <p class="modal-subtitle">Бур застрял на глубине <strong id="oof-depth">0 м</strong>.</p>
+        <div class="oof-actions">
+          <button id="btn-oof-refuel" class="ad-btn big-ad-btn">
+            📺 Дозаправка под землёй (+70% бака)
+          </button>
+          <button id="btn-oof-base" class="secondary-btn">
+            ⬆️ Эвакуация на базу
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Оверлей заглушки рекламы -->
+    <section id="modal-ad-stub" class="modal-overlay hidden">
+      <div class="modal-card compact ad-stub-card">
+        <div class="ad-spinner">📺</div>
+        <h3>Рекламный блок (Заглушка SDK)</h3>
+        <p id="ad-stub-desc" class="modal-subtitle">Имитация Rewarded-рекламы Яндекс Игр...</p>
+        <div class="ad-progress-track">
+          <div id="ad-progress-fill" class="ad-progress-fill"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

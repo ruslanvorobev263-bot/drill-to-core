@@ -1,0 +1,563 @@
+:root {
+  --bg: #0c0e14;
+  --panel: #1b202e;
+  --panel-dark: #131722;
+  --panel-border: #333c52;
+  --text: #f3f5fa;
+  --text-muted: #939db8;
+  --accent: #f59e0b;
+  --accent-dark: #b45309;
+  --accent-hover: #fbbf24;
+  --ad-color: #7c3aed;
+  --ad-dark: #5b21b6;
+  --fuel-color: #ef4444;
+  --cargo-color: #3b82f6;
+  --success: #10b981;
+  --radius: 8px;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+}
+
+#game-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Верхний HUD */
+#hud-top {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.hud-group,
+.hud-bars,
+.hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.stat-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--panel);
+  border: 2px solid var(--panel-border);
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  font-weight: 800;
+  font-size: 15px;
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
+}
+
+.coin-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fef08a, #eab308);
+  border: 2px solid #a16207;
+  display: inline-block;
+}
+
+.stat-label {
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.stat-pill.money {
+  color: #fde047;
+}
+
+.stat-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.hud-bars {
+  flex: 1;
+  max-width: 420px;
+  min-width: 210px;
+}
+
+.bar-wrap {
+  flex: 1;
+  background: var(--panel);
+  border: 2px solid var(--panel-border);
+  padding: 5px 10px;
+  border-radius: var(--radius);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
+}
+
+.bar-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  font-weight: 800;
+  margin-bottom: 4px;
+  color: var(--text-muted);
+}
+
+.bar-track {
+  width: 100%;
+  height: 9px;
+  background: var(--panel-dark);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 3px;
+  transition: width 0.12s ease-out;
+}
+
+.bar-fill.fuel {
+  background: linear-gradient(90deg, #ef4444, #f97316);
+}
+
+.bar-fill.cargo {
+  background: linear-gradient(90deg, #3b82f6, #06b6d4);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+  outline: none;
+  transition: transform 0.1s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 2px solid var(--panel-border);
+  color: var(--text);
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
+}
+
+.action-btn {
+  padding: 8px 14px;
+  border-radius: var(--radius);
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: 0.3px;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 2px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.5);
+}
+
+.base-btn {
+  background: #2563eb;
+}
+.base-btn:hover {
+  background: #3b82f6;
+}
+
+.upgrade-btn {
+  background: var(--accent);
+  color: #16130d;
+  border-color: #fcd34d;
+  box-shadow: 0 3px 0 var(--accent-dark);
+}
+.upgrade-btn:hover {
+  background: var(--accent-hover);
+}
+
+.ad-btn {
+  background: var(--ad-color);
+  color: #fff;
+  border-color: #a78bfa;
+  box-shadow: 0 3px 0 var(--ad-dark);
+}
+.ad-btn:hover {
+  background: #8b5cf6;
+}
+
+.ad-tag {
+  font-size: 12px;
+}
+
+/* Бейдж слоя */
+.layer-badge {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 17, 26, 0.72);
+  border: 1px solid var(--panel-border);
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 9;
+}
+
+.controls-hint {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 17, 26, 0.68);
+  border: 1px solid var(--panel-border);
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 9;
+}
+
+/* Тач-стик */
+.touch-joystick {
+  position: absolute;
+  bottom: max(26px, env(safe-area-inset-bottom));
+  left: max(26px, env(safe-area-inset-left));
+  width: 118px;
+  height: 118px;
+  z-index: 12;
+  touch-action: none;
+}
+
+.joystick-base {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+}
+
+.joystick-knob {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffd166, #ff9f1c);
+  box-shadow: 0 4px 14px rgba(255, 159, 28, 0.5);
+  transform: translate(0px, 0px);
+}
+
+/* Модалки */
+.modal-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 10, 18, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 30;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 560px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 2px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modal-card.compact {
+  max-width: 390px;
+  text-align: center;
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.modal-header h2 {
+  font-size: 20px;
+}
+
+.modal-subtitle {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.close-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font-size: 16px;
+}
+
+/* Продажа груза */
+.cargo-sell-box {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sell-title {
+  font-weight: 700;
+  font-size: 14px;
+  color: #6ee7b7;
+}
+
+.sell-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.ore-chip {
+  background: rgba(0, 0, 0, 0.3);
+  padding: 4px 8px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sell-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.primary-btn {
+  background: var(--accent);
+  color: #16130d;
+  font-weight: 800;
+  font-size: 14px;
+  padding: 11px 14px;
+  border-radius: 12px;
+}
+.primary-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.secondary-btn {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 14px;
+  padding: 11px 14px;
+  border-radius: 12px;
+}
+.secondary-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.big-ad-btn {
+  padding: 11px 14px;
+  border-radius: 12px;
+  font-weight: 800;
+  font-size: 14px;
+}
+
+.full-width {
+  width: 100%;
+}
+
+/* Улучшения */
+.upgrades-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.upgrade-card {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.upgrade-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.upgrade-name {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.upgrade-lvl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  background: rgba(255, 159, 28, 0.15);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.upgrade-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.upgrade-buy-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  background: #2563eb;
+  color: #fff;
+}
+.upgrade-buy-btn:hover:not(:disabled) {
+  background: #3b82f6;
+}
+
+.oof-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+/* Заглушка рекламы */
+.ad-spinner {
+  font-size: 40px;
+  animation: pulse 0.9s infinite alternate;
+}
+
+@keyframes pulse {
+  from { transform: scale(0.95); }
+  to { transform: scale(1.1); }
+}
+
+.ad-progress-track {
+  width: 100%;
+  height: 10px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.ad-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #8b5cf6, #ec4899);
+}
+
+/* Адаптив под мобильные */
+@media (max-width: 640px) {
+  #hud-top {
+    gap: 6px;
+  }
+
+  .stat-pill {
+    padding: 5px 9px;
+    font-size: 13px;
+  }
+
+  .hud-bars {
+    order: 3;
+    min-width: 100%;
+  }
+
+  .layer-badge {
+    top: 102px;
+  }
+
+  .upgrades-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sell-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .controls-hint {
+    display: none;
+  }
+}
