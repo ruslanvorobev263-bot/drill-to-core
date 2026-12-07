@@ -2,13 +2,44 @@ import {
   CELL_SIZE,
   CHUNK_CELLS,
   TILE_SIZE,
+  LAYERS,
   ORES,
+  getLayerWaveAtX,
+  evalLayerBlendAt,
 } from './config.js';
-import { getLayerNormalMap, getCavernNormalMap } from './renderer.js';
+import {
+  getLayerNormalMap,
+  getCavernNormalMap,
+  getRadialGlowSprite,
+  drawRadialGlow,
+} from './renderer.js';
 
 const NUM_RAYS = 180;
 const TWO_PI = Math.PI * 2;
 const CHUNK_PX = CHUNK_CELLS * CELL_SIZE;
+
+// Проверка порядка байт для прямой 32-битной записи пикселей в ImageData (ABGR на little-endian)
+const IS_LITTLE_ENDIAN = (() => {
+  const b = new ArrayBuffer(4);
+  new Uint32Array(b)[0] = 0x0a0b0c0d;
+  return new Uint8Array(b)[0] === 0x0d;
+})();
+
+// Быстрый расчёт угла в [0, 2*PI) без Math.atan2 (~0.0015 рад точности при шаге лучей 0.0349 рад)
+function fastAtan2Positive(y, x) {
+  const ax = x < 0 ? -x : x;
+  const ay = y < 0 ? -y : y;
+  const mn = ax < ay ? ax : ay;
+  const mx = ax > ay ? ax : ay;
+  if (mx === 0) return 0;
+  const a = mn / mx;
+  const s = a * a;
+  let r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+  if (ay > ax) r = 1.5707963267948966 - r;
+  if (x < 0) r = 3.141592653589793 - r;
+  if (y < 0) r = 6.283185307179586 - r;
+  return r;
+}
 
 // Буфер 3D-рельефного освещения по карте нормалей 1:1 с пиксель-арт сеткой PX = 2 (280x280 * 2px = 560x560 мировых px)
 const RELIEF_SIZE = 280;
@@ -18,16 +49,17 @@ const MAX_BEAM_DIST = 480;
 
 // Насыщенная 3D-палитра пород, проявляющаяся при попадании объёмного света бура
 const LAYER_LIT_ALBEDO = [
-  [124, 134, 156], // 0: soil — каменистый реголит
-  [168, 114, 94],  // 1: clay — железистый сланец
-  [118, 148, 182], // 2: limestone — тёмный известняк
-  [134, 134, 178], // 3: granite — глубинный гранит
-  [112, 126, 172], // 4: basalt — чёрный базальт
-  [218, 114, 72],  // 5: magma — раскалённая мантия
-  [248, 184, 88],  // 6: core — ядро планеты
+  [132, 82, 48],   // 0: dirt — тёмно-коричневая земля
+  [124, 134, 156], // 1: soil — каменистый реголит
+  [168, 114, 94],  // 2: clay — железистый сланец
+  [118, 148, 182], // 3: limestone — тёмный известняк
+  [134, 134, 178], // 4: granite — глубинный гранит
+  [112, 126, 172], // 5: basalt — чёрный базальт
+  [218, 114, 72],  // 6: magma — раскалённая мантия
+  [248, 184, 88],  // 7: core — ядро планеты
 ];
 
-const LAYER_SPEC_STRENGTH = [0.65, 0.72, 0.85, 0.95, 1.25, 1.05, 1.35];
+const LAYER_SPEC_STRENGTH = [0.36, 0.65, 0.72, 0.85, 0.95, 1.25, 1.05, 1.35];
 
 // Утилита перевода локальной точки корпуса бура в мировые координаты
 export function getDrillLampPose(drill) {
@@ -98,8 +130,12 @@ export class DrillLighting3D {
     this.reliefCanvas.height = RELIEF_SIZE;
     this.reliefCtx = this.reliefCanvas.getContext('2d');
     this.reliefImageData = this.reliefCtx.createImageData(RELIEF_SIZE, RELIEF_SIZE);
+    this.reliefOut32 = new Uint32Array(this.reliefImageData.data.buffer);
     this.reliefOriginX = 0;
     this.reliefOriginY = 0;
+    this._waveXCache = new Float32Array(RELIEF_SIZE);
+    this._blendOut = { a: 0, b: 0, t: 0 };
+    this._layerNorms = new Array(LAYERS.length);
 
     // Оффскрин-канвас для подземной карты темноты и теней (1/4 разрешения экрана)
     this.darkCanvas = document.createElement('canvas');
@@ -262,10 +298,20 @@ export class DrillLighting3D {
   _sampleRayDist(angle) {
     let a = angle;
     if (a < 0) a += TWO_PI;
+    else if (a >= TWO_PI) a -= TWO_PI;
     const fIdx = (a / TWO_PI) * NUM_RAYS;
     const i0 = (fIdx | 0) % NUM_RAYS;
     const i1 = (i0 + 1) % NUM_RAYS;
     const frac = fIdx - (fIdx | 0);
+    return this.rayDist[i0] + (this.rayDist[i1] - this.rayDist[i0]) * frac;
+  }
+
+  _sampleRayDistPositive(anglePos) {
+    const fIdx = anglePos * (NUM_RAYS / TWO_PI);
+    const base = fIdx | 0;
+    const i0 = base < NUM_RAYS ? base : 0;
+    const i1 = i0 + 1 < NUM_RAYS ? i0 + 1 : 0;
+    const frac = fIdx - base;
     return this.rayDist[i0] + (this.rayDist[i1] - this.rayDist[i0]) * frac;
   }
 
@@ -297,36 +343,84 @@ export class DrillLighting3D {
 
     const cols = world.cols;
     const rows = world.rows;
+    const centerCell = cols >> 1;
+    const shaftLimitRow = (world.shaftBottomRow || 13) + 1;
     const solidArr = world.solid;
-    const layerArr = world.layerIdx;
     const out = this.reliefImageData.data;
+    const out32 = this.reliefOut32;
 
-    // Кэшируем 3D-карты нормалей для быстрого доступа в цикле
+    // Очищаем буфер одним быстрым memset и считаем точный AABB активных источников света
+    out32.fill(0);
+
+    // Точный расчёт охватывающего прямоугольника (корпус бура + сектор фары + маячок + вспышка шнека)
+    let wMinX = drill.x - 226;
+    let wMaxX = drill.x + 226;
+    let wMinY = drill.y - 226;
+    let wMaxY = drill.y + 226;
+
+    // Сектор основной фары (cos >= 0.36 => sin <= 0.93295)
+    const beamSin = 0.9329523;
+    const beamCos = 0.36;
+    const e1x = lampX + (dirX * beamCos - dirY * beamSin) * MAX_BEAM_DIST;
+    const e1y = lampY + (dirY * beamCos + dirX * beamSin) * MAX_BEAM_DIST;
+    const e2x = lampX + (dirX * beamCos + dirY * beamSin) * MAX_BEAM_DIST;
+    const e2y = lampY + (dirY * beamCos - dirX * beamSin) * MAX_BEAM_DIST;
+    const eMidX = lampX + dirX * MAX_BEAM_DIST;
+    const eMidY = lampY + dirY * MAX_BEAM_DIST;
+    const bMinX = -dirX >= beamCos ? lampX - MAX_BEAM_DIST : Math.min(lampX, e1x, e2x, eMidX);
+    const bMaxX = dirX >= beamCos ? lampX + MAX_BEAM_DIST : Math.max(lampX, e1x, e2x, eMidX);
+    const bMinY = -dirY >= beamCos ? lampY - MAX_BEAM_DIST : Math.min(lampY, e1y, e2y, eMidY);
+    const bMaxY = dirY >= beamCos ? lampY + MAX_BEAM_DIST : Math.max(lampY, e1y, e2y, eMidY);
+    if (bMinX < wMinX) wMinX = bMinX;
+    if (bMaxX > wMaxX) wMaxX = bMaxX;
+    if (bMinY < wMinY) wMinY = bMinY;
+    if (bMaxY > wMaxY) wMaxY = bMaxY;
+
+    // Маячок (радиус 210) и шнек (радиус 150 при бурении)
+    if (beaconX - 210 < wMinX) wMinX = beaconX - 210;
+    if (beaconX + 210 > wMaxX) wMaxX = beaconX + 210;
+    if (beaconY - 210 < wMinY) wMinY = beaconY - 210;
+    if (beaconY + 210 > wMaxY) wMaxY = beaconY + 210;
+    if (isDrilling) {
+      if (tipX - 150 < wMinX) wMinX = tipX - 150;
+      if (tipX + 150 > wMaxX) wMaxX = tipX + 150;
+      if (tipY - 150 < wMinY) wMinY = tipY - 150;
+      if (tipY + 150 > wMaxY) wMaxY = tipY + 150;
+    }
+
+    const minBx = Math.max(0, Math.floor((wMinX - originX) / RELIEF_STEP));
+    const maxBx = Math.min(RELIEF_SIZE - 1, Math.ceil((wMaxX - originX) / RELIEF_STEP));
+    const minBy = Math.max(0, Math.floor((Math.max(0, wMinY) - originY) / RELIEF_STEP));
+    const maxBy = Math.min(RELIEF_SIZE - 1, Math.ceil((wMaxY - originY) / RELIEF_STEP));
+
+    if (minBx > maxBx || minBy > maxBy) {
+      this.reliefCtx.putImageData(this.reliefImageData, 0, 0);
+      return;
+    }
+
+    // Кэшируем 3D-карты нормалей для быстрого доступа в цикле без аллокаций массива
     const cavNormCold = getCavernNormalMap(false).data;
     const cavNormHot = getCavernNormalMap(true).data;
-    const layerNorms = [
-      getLayerNormalMap(0).data,
-      getLayerNormalMap(1).data,
-      getLayerNormalMap(2).data,
-      getLayerNormalMap(3).data,
-      getLayerNormalMap(4).data,
-      getLayerNormalMap(5).data,
-      getLayerNormalMap(6).data,
-    ];
+    const layerNorms = this._layerNorms;
+    for (let i = 0; i < LAYERS.length; i++) {
+      layerNorms[i] = getLayerNormalMap(i).data;
+    }
 
     const invCell = 1 / CELL_SIZE;
     const maxDistSq = MAX_BEAM_DIST * MAX_BEAM_DIST;
-    const lampZ = 76; // 3D-высота прожектора бура перед плоскостью породы для широкого объёмного скольжения света
+    const lampZ = 76;
 
-    for (let by = 0; by < RELIEF_SIZE; by++) {
+    // Предрасчёт горизонтальной волны слоёв только для активного диапазона X
+    const waveXCache = this._waveXCache;
+    for (let bx = minBx; bx <= maxBx; bx++) {
+      waveXCache[bx] = getLayerWaveAtX(originX + bx * RELIEF_STEP);
+    }
+    const blendOut = this._blendOut;
+
+    for (let by = minBy; by <= maxBy; by++) {
       const wy = originY + by * RELIEF_STEP;
-      const rowOffset = by * RELIEF_SIZE * 4;
-
-      // Над землёй (y < 0) подземный 3D-рельеф не рисуется
-      if (wy < 0) {
-        out.fill(0, rowOffset, rowOffset + RELIEF_SIZE * 4);
-        continue;
-      }
+      if (wy < 0) continue;
+      const rowIdx32 = by * RELIEF_SIZE;
 
       const r = (wy * invCell) | 0;
       const inWorldY = r >= 0 && r < rows;
@@ -342,8 +436,7 @@ export class DrillLighting3D {
       const dyTip = wy + 1 - tipY;
       const dyTipSq = dyTip * dyTip;
 
-      for (let bx = 0; bx < RELIEF_SIZE; bx++) {
-        const pOff = rowOffset + bx * 4;
+      for (let bx = minBx; bx <= maxBx; bx++) {
         const wx = originX + bx * RELIEF_STEP;
 
         const dxLamp = wx + 1 - lampX;
@@ -355,13 +448,18 @@ export class DrillLighting3D {
         const dxT = wx + 1 - tipX;
         const distTSq = dxT * dxT + dyTipSq;
 
-        // Быстрая отсечка до чтения текстур/нормалей: пропускаем все пиксели вне радиуса и позади конуса фары
+        // Быстрая отсечка до чтения текстур/нормалей (включая конус маячка без sqrt!)
         const inBody = distDrillSq < 225 * 225;
-        const inBeacon = distBSq < 210 * 210;
         const inTip = isDrilling && distTSq < 150 * 150;
+        let inBeacon = false;
+        if (distBSq < 210 * 210) {
+          const dotB = dxB * bDirX + dyBeacon * bDirY;
+          if (dotB > 0 && dotB * dotB > 0.4096 * distBSq) {
+            inBeacon = true;
+          }
+        }
         let inBeam = false;
         if (distLampSq < maxDistSq) {
-          // Быстрая проверка направления без sqrt: (dx*dirX + dy*dirY) > 0.36 * d  <=>  dot > 0 && dot^2 > 0.1296 * distSq
           const dotBeam = dxLamp * dirX + dyLamp * dirY;
           if (dotBeam > 0 && dotBeam * dotBeam > 0.1296 * distLampSq) {
             inBeam = true;
@@ -369,7 +467,6 @@ export class DrillLighting3D {
         }
 
         if (!inBeam && !inBody && !inBeacon && !inTip) {
-          out[pOff + 3] = 0;
           continue;
         }
 
@@ -384,28 +481,89 @@ export class DrillLighting3D {
 
         let nx, ny, nz, ao, surfZ;
         let albR, albG, albB, specMult;
+        const isIndustrialSolid = solidVal === 2 || solidVal === 3;
+        const isShaftCell = !isSolid && r < shaftLimitRow && c >= centerCell - 4 && c < centerCell + 4;
 
-        if (isSolid) {
+        if (isIndustrialSolid) {
+          // Железобетонный фундамент под базой и бронестенки — ровные индустриальные 3D-нормали плит (БЕЗ каменных трещин Вороного!)
+          surfZ = 0;
+          const cellX = ((wx % CELL_SIZE) + CELL_SIZE) % CELL_SIZE;
+          const cellY = ((wy % CELL_SIZE) + CELL_SIZE) % CELL_SIZE;
+          const isSeam = cellY < 2 || cellY >= CELL_SIZE - 2 || (c % 2 === 0 && cellX < 2);
+          nx = 0;
+          ny = cellY < 4 ? -0.22 : cellY >= CELL_SIZE - 4 ? 0.22 : 0;
+          nz = 0.97;
+          ao = isSeam ? 0.32 : 0.78;
+          albR = 112;
+          albG = 120;
+          albB = 136;
+          specMult = isSeam ? 0.2 : 0.55;
+
+          if (inWorld) {
+            let edgeX = 0;
+            let edgeY = 0;
+            if (c > 0 && solidArr[idx - 1] === 0) edgeX -= 1;
+            if (c + 1 < cols && solidArr[idx + 1] === 0) edgeX += 1;
+            if (r > 0 && solidArr[idx - cols] === 0) edgeY -= 1;
+            if (r + 1 < rows && solidArr[idx + cols] === 0) edgeY += 1;
+            if (edgeX !== 0 || edgeY !== 0) {
+              nx += edgeX * 0.65;
+              ny += edgeY * 0.65;
+              const invN = 1 / Math.hypot(nx, ny, nz);
+              nx *= invN;
+              ny *= invN;
+              nz *= invN;
+              specMult = 0.95;
+            }
+          }
+        } else if (isSolid) {
           surfZ = 0; // Передняя плоскость цельной скальной породы
-          const lIdx = inWorld ? layerArr[idx] : 0;
-          const nMap = layerNorms[lIdx];
-          nx = nMap[nOff];
-          ny = nMap[nOff + 1];
-          nz = nMap[nOff + 2];
-          ao = nMap[nOff + 3];
+          evalLayerBlendAt(wx, wy, blendOut, waveXCache[bx]);
+          const aIdx = blendOut.a;
+          const bIdx = blendOut.b;
+          const blendT = blendOut.t;
 
-          const alb = LAYER_LIT_ALBEDO[lIdx] || LAYER_LIT_ALBEDO[0];
-          if (solidVal === 3) {
-            // Железобетонный фундамент
-            albR = 132;
-            albG = 140;
-            albB = 156;
-            specMult = 0.7;
-          } else {
+          if (blendT <= 0.001 || aIdx === bIdx) {
+            const nMap = layerNorms[aIdx];
+            nx = nMap[nOff];
+            ny = nMap[nOff + 1];
+            nz = nMap[nOff + 2];
+            ao = nMap[nOff + 3];
+
+            const alb = LAYER_LIT_ALBEDO[aIdx] || LAYER_LIT_ALBEDO[0];
             albR = alb[0];
             albG = alb[1];
             albB = alb[2];
-            specMult = LAYER_SPEC_STRENGTH[lIdx] || 0.8;
+            specMult = LAYER_SPEC_STRENGTH[aIdx] || 0.8;
+          } else {
+            const nMapA = layerNorms[aIdx];
+            const nMapB = layerNorms[bIdx];
+            const aoA = nMapA[nOff + 3];
+            const aoB = nMapB[nOff + 3];
+
+            let tb = blendT + (aoB - aoA) * 0.28 * (1 - Math.abs(blendT * 2 - 1));
+            if (tb < 0) tb = 0;
+            else if (tb > 1) tb = 1;
+            tb = tb * tb * (3 - 2 * tb);
+            const invTb = 1 - tb;
+
+            nx = nMapA[nOff] * invTb + nMapB[nOff] * tb;
+            ny = nMapA[nOff + 1] * invTb + nMapB[nOff + 1] * tb;
+            nz = nMapA[nOff + 2] * invTb + nMapB[nOff + 2] * tb;
+            const invBN = 1 / (Math.hypot(nx, ny, nz) || 1);
+            nx *= invBN;
+            ny *= invBN;
+            nz *= invBN;
+            ao = aoA * invTb + aoB * tb;
+
+            const palA = LAYER_LIT_ALBEDO[aIdx] || LAYER_LIT_ALBEDO[0];
+            const palB = LAYER_LIT_ALBEDO[bIdx] || palA;
+            albR = palA[0] * invTb + palB[0] * tb;
+            albG = palA[1] * invTb + palB[1] * tb;
+            albB = palA[2] * invTb + palB[2] * tb;
+            specMult =
+              (LAYER_SPEC_STRENGTH[aIdx] || 0.8) * invTb +
+              (LAYER_SPEC_STRENGTH[bIdx] || 0.8) * tb;
           }
 
           // Макро 3D-скос (bevel) на границе выкопанной стены туннеля:
@@ -429,19 +587,33 @@ export class DrillLighting3D {
               specMult *= 1.55;
             }
           }
+        } else if (isShaftCell) {
+          // Стартовый стальной ствол шахты — ровные индустриальные 3D-нормали балок и обшивки (БЕЗ каменных трещин!)
+          surfZ = -48;
+          const cellY = ((wy % CELL_SIZE) + CELL_SIZE) % CELL_SIZE;
+          const isBeam = r % 2 === 0 && cellY >= 8 && cellY < 16;
+          const isSideCol = c === centerCell - 4 || c === centerCell + 3;
+          nx = isSideCol ? (c === centerCell - 4 ? 0.35 : -0.35) : 0;
+          ny = isBeam ? (cellY < 11 ? -0.35 : 0.25) : 0;
+          nz = 0.92;
+          ao = isBeam ? 0.82 : isSideCol ? 0.72 : 0.56;
+          albR = 114;
+          albG = 110;
+          albB = 112;
+          specMult = isBeam || isSideCol ? 0.72 : 0.32;
         } else {
-          // Углублённая задняя стенка выкопанной пещеры (реальная 3D-глубина Z = -58!)
+          // Углублённая задняя стенка выкопанной пещеры (реальная 3D-глубина Z = -58, прохладный контраст к породе!)
           surfZ = -58;
-          const isHot = r > 580;
+          const isHot = r > 600;
           const nMap = isHot ? cavNormHot : cavNormCold;
           nx = nMap[nOff];
           ny = nMap[nOff + 1];
           nz = nMap[nOff + 2];
-          ao = nMap[nOff + 3] * 0.9;
-          albR = isHot ? 162 : 94;
-          albG = isHot ? 74 : 108;
-          albB = isHot ? 66 : 138;
-          specMult = 0.62;
+          ao = nMap[nOff + 3] * 0.72;
+          albR = isHot ? 148 : 74;
+          albG = isHot ? 68 : 96;
+          albB = isHot ? 60 : 138;
+          specMult = 0.35;
         }
 
         let accR = 0;
@@ -469,13 +641,16 @@ export class DrillLighting3D {
             // - В открытой пещере луч бьёт на полную дальность и отбрасывает чёткие тени за углами;
             // - В цельной породе перед буром свет глубоко прорисовывает 3D-рельеф камня (до ~260px),
             //   чтобы при бурении вглубь породы всегда был виден мощный направленный 3D-конус!
-            const ang = Math.atan2(dyLamp, dxLamp);
-            const hitDist = this._sampleRayDist(ang);
+            const angPos = fastAtan2Positive(dyLamp, dxLamp);
+            const hitDist = this._sampleRayDistPositive(angPos);
             let vis = 1;
             let wallBoost = 1;
             if (d2d > hitDist) {
               const pen = d2d - hitDist;
-              if (isSolid) {
+              if (isIndustrialSolid) {
+                // Непробиваемый железобетон фундамента и бронестенки не просвечиваются насквозь — светится только их передняя грань!
+                vis = pen <= 20 ? 1 : Math.max(0, 1 - (pen - 20) / 26);
+              } else if (isSolid) {
                 if (pen <= 30) {
                   // Передняя кромка стены, открытая в пещеру, ловит усиленный 3D-отблеск
                   wallBoost = 1.24 - (pen / 30) * 0.24;
@@ -599,13 +774,19 @@ export class DrillLighting3D {
           accB *= surfFade;
         }
 
-        if (accR < 1 && accG < 1 && accB < 1) {
-          out[pOff + 3] = 0;
-        } else {
-          out[pOff] = accR > 255 ? 255 : accR | 0;
-          out[pOff + 1] = accG > 255 ? 255 : accG | 0;
-          out[pOff + 2] = accB > 255 ? 255 : accB | 0;
-          out[pOff + 3] = 255;
+        if (accR >= 1 || accG >= 1 || accB >= 1) {
+          const r8 = accR > 255 ? 255 : accR | 0;
+          const g8 = accG > 255 ? 255 : accG | 0;
+          const b8 = accB > 255 ? 255 : accB | 0;
+          if (IS_LITTLE_ENDIAN) {
+            out32[rowIdx32 + bx] = 0xff000000 | (b8 << 16) | (g8 << 8) | r8;
+          } else {
+            const pOff = (rowIdx32 + bx) * 4;
+            out[pOff] = r8;
+            out[pOff + 1] = g8;
+            out[pOff + 2] = b8;
+            out[pOff + 3] = 255;
+          }
         }
       }
     }
@@ -621,12 +802,18 @@ export class DrillLighting3D {
 
     const worldW = camRight - camLeft;
     const worldH = camBottom - camTop;
-    const dw = Math.max(160, Math.min(420, Math.round(worldW * 0.25)));
-    const dh = Math.max(100, Math.min(280, Math.round(worldH * 0.25)));
-    if (this.darkCanvas.width !== dw || this.darkCanvas.height !== dh) {
-      this.darkCanvas.width = dw;
-      this.darkCanvas.height = dh;
+    const targetDw = Math.max(160, Math.min(420, Math.round(worldW * 0.25)));
+    const targetDh = Math.max(100, Math.min(280, Math.round(worldH * 0.25)));
+    // Защита от пересоздания GPU-текстуры darkCanvas из-за ±1px погрешности float при тряске камеры
+    if (
+      Math.abs(this.darkCanvas.width - targetDw) > 1 ||
+      Math.abs(this.darkCanvas.height - targetDh) > 1
+    ) {
+      this.darkCanvas.width = targetDw;
+      this.darkCanvas.height = targetDh;
     }
+    const dw = this.darkCanvas.width;
+    const dh = this.darkCanvas.height;
 
     const dctx = this.darkCtx;
     const scaleX = dw / worldW;
@@ -637,12 +824,12 @@ export class DrillLighting3D {
     dctx.save();
     dctx.globalCompositeOperation = 'source-over';
 
-    // Глубинный цвет фонового сумрака (руды в темноте остаются мягко различимы!)
+    // Глубинный цвет фонового сумрака (нетронутая порода тёмная, но выкопанные ходы и их 3D-кромки хорошо читаются!)
     const depthMeters = Math.max(0, drill.y / TILE_SIZE);
     const hotMix = Math.max(0, Math.min(1, (depthMeters - 135) / 28));
-    const darkR = Math.round(70 + hotMix * 44);
-    const darkG = Math.round(80 - hotMix * 16);
-    const darkB = Math.round(104 - hotMix * 48);
+    const darkR = Math.round(92 + hotMix * 40);
+    const darkG = Math.round(104 - hotMix * 18);
+    const darkB = Math.round(134 - hotMix * 56);
 
     const b = this.undergroundBlend;
     const ambR = Math.round(255 - (255 - darkR) * b);
@@ -652,13 +839,13 @@ export class DrillLighting3D {
     dctx.fillStyle = `rgb(${ambR}, ${ambG}, ${ambB})`;
     dctx.fillRect(0, 0, dw, dh);
 
-    // Плавный переход света сверху у поверхности (y = 0..150, чтобы таблички и вход в шахту не темнели)
+    // Плавный переход света только у самой верхней плиты фундамента (y = 0..56, чтобы таблички оставались чёткими, а нижняя часть шахты не засвечивалась)
     const surfTopY = toDy(0);
-    const surfBotY = toDy(155);
+    const surfBotY = toDy(56);
     if (surfBotY > 0 && surfTopY < dh) {
       const topGrad = dctx.createLinearGradient(0, surfTopY, 0, surfBotY);
       topGrad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
-      topGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.35)');
+      topGrad.addColorStop(0.55, 'rgba(255, 255, 255, 0.32)');
       topGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
       dctx.fillStyle = topGrad;
       dctx.fillRect(0, Math.max(0, surfTopY), dw, Math.max(0, surfBotY - Math.max(0, surfTopY)));
@@ -666,19 +853,19 @@ export class DrillLighting3D {
 
     dctx.globalCompositeOperation = 'lighter';
 
-    // Свет прожекторов копра, пробивающий вниз в стартовый ствол шахты
+    // Свет прожекторов копра, мягко падающий только в верхнюю часть ствола шахты
     const shaftY0 = toDy(-10);
-    const shaftY1 = toDy(240);
+    const shaftY1 = toDy(155);
     if (shaftY1 > 0 && shaftY0 < dh) {
       const sx = toDx(spawnX);
-      const rShaft = 145 * scaleX;
-      const sg = dctx.createRadialGradient(sx, toDy(55), rShaft * 0.1, sx, toDy(95), rShaft);
-      sg.addColorStop(0, 'rgba(255, 245, 210, 0.72)');
-      sg.addColorStop(0.55, 'rgba(255, 232, 185, 0.32)');
+      const rShaft = 112 * scaleX;
+      const sg = dctx.createRadialGradient(sx, toDy(32), rShaft * 0.1, sx, toDy(62), rShaft);
+      sg.addColorStop(0, 'rgba(255, 245, 210, 0.65)');
+      sg.addColorStop(0.55, 'rgba(255, 232, 185, 0.24)');
       sg.addColorStop(1, 'rgba(255, 232, 185, 0)');
       dctx.fillStyle = sg;
       dctx.beginPath();
-      dctx.arc(sx, toDy(95), rShaft, 0, TWO_PI);
+      dctx.arc(sx, toDy(62), rShaft, 0, TWO_PI);
       dctx.fill();
     }
 
@@ -692,27 +879,48 @@ export class DrillLighting3D {
         const list = world.getOresInChunk(cx, cy);
         for (const dep of list) {
           if (dep.collected) continue;
-          if (dep.oreId !== 'diamond' && dep.oreId !== 'ruby' && dep.oreId !== 'gold') continue;
-          if (dep.x < camLeft - 80 || dep.x > camRight + 80 || dep.y < camTop - 80 || dep.y > camBottom + 80) {
+          const glows =
+            dep.isCapsule ||
+            dep.isGeode ||
+            dep.inPocket ||
+            dep.oreId === 'corenite' ||
+            dep.oreId === 'diamond' ||
+            dep.oreId === 'ruby' ||
+            dep.oreId === 'gold';
+          if (!glows) continue;
+          if (dep.x < camLeft - 90 || dep.x > camRight + 90 || dep.y < camTop - 90 || dep.y > camBottom + 90) {
             continue;
           }
           const ox = toDx(dep.x);
           const oy = toDy(dep.y);
-          const rad = (dep.oreId === 'diamond' ? 78 : dep.oreId === 'ruby' ? 70 : 54) * scaleX;
-          const col =
-            dep.oreId === 'diamond'
-              ? '90, 210, 255'
-              : dep.oreId === 'ruby'
-              ? '255, 95, 130'
-              : '255, 215, 90';
-          const og = dctx.createRadialGradient(ox, oy, 1, ox, oy, rad);
-          og.addColorStop(0, `rgba(${col}, 0.62)`);
-          og.addColorStop(0.55, `rgba(${col}, 0.22)`);
-          og.addColorStop(1, `rgba(${col}, 0)`);
-          dctx.fillStyle = og;
-          dctx.beginPath();
-          dctx.arc(ox, oy, rad, 0, TWO_PI);
-          dctx.fill();
+          const baseRad = dep.isCapsule
+            ? 84
+            : dep.oreId === 'corenite'
+            ? 92
+            : dep.oreId === 'diamond'
+            ? 78
+            : dep.oreId === 'ruby'
+            ? 70
+            : 54;
+          const rad = (dep.isGeode ? baseRad * 1.32 : baseRad) * scaleX;
+          let darkGlowKey = 'dark_ore_gold';
+          let col = '255, 215, 90';
+          if (dep.isCapsule) {
+            darkGlowKey = 'dark_ore_capsule';
+            col = '56, 232, 248';
+          } else if (dep.oreId === 'corenite') {
+            darkGlowKey = 'dark_ore_corenite';
+            col = '255, 165, 52';
+          } else if (dep.oreId === 'diamond') {
+            darkGlowKey = 'dark_ore_diamond';
+            col = '90, 210, 255';
+          } else if (dep.oreId === 'ruby') {
+            darkGlowKey = 'dark_ore_ruby';
+            col = '255, 95, 130';
+          }
+          const spr = getRadialGlowSprite(darkGlowKey, col, 1, col, 0.34, 0.55, 0.03);
+          const alpha = dep.isGeode || dep.oreId === 'corenite' ? 0.76 : 0.62;
+          drawRadialGlow(dctx, spr, ox, oy, rad, alpha);
         }
       }
     }
@@ -725,11 +933,17 @@ export class DrillLighting3D {
       const lx = toDx(pose.lampX);
       const ly = toDy(pose.lampY);
 
-      // 1. Рейкастовый полигон видимости (раскрывает темноту вдоль конуса фары и в ближайшем массиве перед буром)
+      // 1. Рейкастовый полигон видимости (раскрывает темноту вдоль конуса фары, но не пробивает стальной фундамент насквозь)
       dctx.save();
       dctx.beginPath();
       for (let i = 0; i < NUM_RAYS; i++) {
-        const ext = this.rayHit[i] ? Math.min(MAX_BEAM_DIST, this.rayDist[i] + 220) : MAX_BEAM_DIST;
+        let ext = MAX_BEAM_DIST;
+        if (this.rayHit[i]) {
+          const hc = Math.floor((this.rayOriginX + this.rayCos[i] * (this.rayDist[i] + 4)) / CELL_SIZE);
+          const hr = Math.floor((this.rayOriginY + this.raySin[i] * (this.rayDist[i] + 4)) / CELL_SIZE);
+          const pad = world.isBorder(hc, hr) ? 20 : 220;
+          ext = Math.min(MAX_BEAM_DIST, this.rayDist[i] + pad);
+        }
         const px = toDx(this.rayOriginX + this.rayCos[i] * ext);
         const py = toDy(this.rayOriginY + this.raySin[i] * ext);
         if (i === 0) dctx.moveTo(px, py);
@@ -871,18 +1085,36 @@ export class DrillLighting3D {
 
     // Определяем реальную открытую дальность тоннеля по центру луча (по 5 рейкаст-лучам)
     let clearSum = 0;
+    let hitsFoundation = false;
     const probeOffsets = [-0.24, -0.12, 0, 0.12, 0.24];
     for (let i = 0; i < probeOffsets.length; i++) {
-      clearSum += this._sampleRayDist(angle + probeOffsets[i]);
+      const a = angle + probeOffsets[i];
+      const d = this._sampleRayDist(a);
+      clearSum += d;
+      const hx = lx + Math.cos(a) * (d + 4);
+      const hy = ly + Math.sin(a) * (d + 4);
+      if (hy < 0 || world.isBorder(Math.floor(hx / CELL_SIZE), Math.floor(hy / CELL_SIZE))) {
+        hitsFoundation = true;
+      }
     }
     const avgClear = clearSum / probeOffsets.length;
-    // В открытой пещере луч тянется далеко (до 380px), перед стеной — мягко сжимается (~165px) БЕЗ резких срезов!
-    const beamReach = Math.max(165, Math.min(395, avgClear + 75));
+    // Перед непробиваемым фундаментом луч останавливается у плиты (не просвечивает железо под базой!),
+    // в открытой пещере тянется далеко (до 395px), а перед обычной породой мягко сжимается (~165px)
+    const beamReach = hitsFoundation
+      ? Math.max(28, Math.min(395, avgClear + 18))
+      : Math.max(165, Math.min(395, avgClear + 75));
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    // --- 1. МЯГКИЙ 3D-ОБЪЁМНЫЙ ЛУЧ ПРОЖЕКТОРА (деликатная воздушная дымка, не замыливающая пиксель-арт породы!) ---
+    // Отсекаем объёмный луч строго ниже линии земли y >= 0, чтобы при взгляде вверх он не засвечивал поверхность
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(camLeft - 40, 0, camRight - camLeft + 80, Math.max(0, camBottom + 40));
+    ctx.clip();
+
+    // --- 1. МЯГКИЙ 3D-ОБЪЁМНЫЙ ЛУЧ ПРОЖЕКТОРА (кэшированные радиальные текстуры — ноль createRadialGradient за кадр!) ---
+    const outerBeamSpr = getRadialGlowSprite('headlight_vol_outer', '255, 248, 220', 1, '255, 232, 178', 0.4, 0.45, 0.06);
     const steps = 12;
     for (let i = 0; i < steps; i++) {
       const t = i / (steps - 1);
@@ -891,23 +1123,14 @@ export class DrillLighting3D {
       const py = ly + pose.sinA * dist;
       const rad = 12 + t * (54 + beamReach * 0.2);
 
-      // Прозрачная атмосфера воздуха — подчёркивает конус света, но сохраняет 100% резкость камня и руд!
       const startRamp = Math.min(1, 0.4 + t * 3.0);
       const endFade = Math.pow(1 - t, 1.5);
       const alpha = 0.052 * startRamp * endFade * power;
-      if (alpha < 0.0025) continue;
-
-      const g = ctx.createRadialGradient(px, py, rad * 0.06, px, py, rad);
-      g.addColorStop(0, `rgba(255, 248, 220, ${alpha.toFixed(4)})`);
-      g.addColorStop(0.45, `rgba(255, 232, 178, ${(alpha * 0.4).toFixed(4)})`);
-      g.addColorStop(1, 'rgba(255, 214, 142, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(px, py, rad, 0, TWO_PI);
-      ctx.fill();
+      drawRadialGlow(ctx, outerBeamSpr, px, py, rad, alpha);
     }
 
-    // Более узкое тёпло-белое центральное ядро луча (3D-фокус прожектора без «молочной» пелены)
+    // Более узкое тёпло-белое центральное ядро луча
+    const coreBeamSpr = getRadialGlowSprite('headlight_vol_core', '255, 254, 242', 1, '255, 246, 212', 0.34, 0.5, 0.04);
     const coreSteps = 9;
     const coreReach = beamReach * 0.78;
     for (let i = 0; i < coreSteps; i++) {
@@ -917,19 +1140,11 @@ export class DrillLighting3D {
       const py = ly + pose.sinA * dist;
       const rad = 8 + t * (24 + coreReach * 0.1);
       const alpha = 0.048 * Math.pow(1 - t, 1.55) * power;
-      if (alpha < 0.0025) continue;
-
-      const g = ctx.createRadialGradient(px, py, 1, px, py, rad);
-      g.addColorStop(0, `rgba(255, 254, 242, ${alpha.toFixed(4)})`);
-      g.addColorStop(0.5, `rgba(255, 246, 212, ${(alpha * 0.34).toFixed(4)})`);
-      g.addColorStop(1, 'rgba(255, 236, 185, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(px, py, rad, 0, TWO_PI);
-      ctx.fill();
+      drawRadialGlow(ctx, coreBeamSpr, px, py, rad, alpha);
     }
 
     // --- 2. 3D-ВСПЛЕСКИ ОТРАЖЁННОГО СВЕТА (BOUNCE LIGHT) В ТОЧКАХ УДАРА ЛУЧА О СТЕНЫ ---
+    const bounceSpr = getRadialGlowSprite('headlight_bounce', '255, 246, 215', 1, '255, 224, 162', 0.35, 0.5, 0.06);
     const sampleOffsets = [-0.3, -0.15, 0, 0.15, 0.3];
     for (let i = 0; i < sampleOffsets.length; i++) {
       const off = sampleOffsets[i];
@@ -949,15 +1164,7 @@ export class DrillLighting3D {
       const distWeight = Math.max(0, 1 - dist / 440);
       const intensity = (0.075 + centerWeight * 0.11) * distWeight * nearFade * power;
       const rad = 32 + dist * 0.12;
-
-      const bg = ctx.createRadialGradient(hx, hy, 2, hx, hy, rad);
-      bg.addColorStop(0, `rgba(255, 246, 215, ${intensity.toFixed(3)})`);
-      bg.addColorStop(0.5, `rgba(255, 224, 162, ${(intensity * 0.35).toFixed(3)})`);
-      bg.addColorStop(1, 'rgba(255, 208, 128, 0)');
-      ctx.fillStyle = bg;
-      ctx.beginPath();
-      ctx.arc(hx, hy, rad, 0, TWO_PI);
-      ctx.fill();
+      drawRadialGlow(ctx, bounceSpr, hx, hy, rad, intensity);
     }
 
     // --- 3. ПЛАВАЮЩИЕ ПЫЛИНКИ, ПОДСВЕЧЕННЫЕ ТОЛЬКО ВНУТРИ 3D-КОНУСА ---
@@ -985,37 +1192,26 @@ export class DrillLighting3D {
       ctx.fillRect(Math.round(m.x), Math.round(m.y), s, s);
     }
 
+    ctx.restore(); // Конец отсечки луча по линии поверхности y >= 0
+
     // --- 4. ОПТИКА И АНАМОРФНЫЙ БЛИК НА САМОЙ ЛИНЗЕ ФАРЫ БУРА ---
-    const lensHalo = ctx.createRadialGradient(lx, ly, 1, lx, ly, 20);
-    lensHalo.addColorStop(0, `rgba(255, 255, 245, ${(0.76 * power).toFixed(3)})`);
-    lensHalo.addColorStop(0.42, `rgba(255, 240, 182, ${(0.26 * power).toFixed(3)})`);
-    lensHalo.addColorStop(1, 'rgba(255, 224, 150, 0)');
-    ctx.fillStyle = lensHalo;
-    ctx.beginPath();
-    ctx.arc(lx, ly, 20, 0, TWO_PI);
-    ctx.fill();
+    const lensSpr = getRadialGlowSprite('headlight_lens', '255, 255, 245', 0.76, '255, 240, 182', 0.26, 0.42, 0.05);
+    drawRadialGlow(ctx, lensSpr, lx, ly, 20, power);
 
     // Тонкий кинематографичный перпендикулярный блик линзы
     ctx.save();
     ctx.translate(lx, ly);
     ctx.rotate(angle);
     const flareW = 30 * power;
-    const flare = ctx.createLinearGradient(0, -flareW, 0, flareW);
-    flare.addColorStop(0, 'rgba(255, 245, 200, 0)');
-    flare.addColorStop(0.5, `rgba(255, 252, 232, ${(0.34 * power).toFixed(3)})`);
-    flare.addColorStop(1, 'rgba(255, 245, 200, 0)');
-    ctx.fillStyle = flare;
+    ctx.fillStyle = `rgba(255, 252, 232, ${(0.22 * power).toFixed(3)})`;
+    ctx.fillRect(-1, -flareW * 0.55, 2, flareW * 1.1);
+    ctx.fillStyle = `rgba(255, 248, 216, ${(0.14 * power).toFixed(3)})`;
     ctx.fillRect(-1, -flareW, 2, flareW * 2);
     ctx.restore();
 
     // Деликатный ореол вспомогательной нижней фары
-    const subHalo = ctx.createRadialGradient(pose.subLampX, pose.subLampY, 1, pose.subLampX, pose.subLampY, 10);
-    subHalo.addColorStop(0, `rgba(255, 248, 220, ${(0.45 * power).toFixed(3)})`);
-    subHalo.addColorStop(1, 'rgba(255, 225, 160, 0)');
-    ctx.fillStyle = subHalo;
-    ctx.beginPath();
-    ctx.arc(pose.subLampX, pose.subLampY, 10, 0, TWO_PI);
-    ctx.fill();
+    const subLensSpr = getRadialGlowSprite('headlight_sublens', '255, 248, 220', 0.45, '255, 225, 160', 0.16, 0.5, 0.1);
+    drawRadialGlow(ctx, subLensSpr, pose.subLampX, pose.subLampY, 10, power);
 
     // --- 5. ДИНАМИЧЕСКИЕ 3D-СПЕКУЛЯРНЫЕ БЛИКИ НА РУДАХ В ЛУЧЕ ФАРЫ ---
     this._renderLitOreGlints(ctx, world, pose, power, camLeft, camTop, camRight, camBottom);
@@ -1065,19 +1261,12 @@ export class DrillLighting3D {
               ? '226, 236, 248'
               : '160, 178, 204';
 
-          // Направленный 3D-рефлекс на грани кристалла (сдвинут к стороне источника света!)
+          // Деликатный направленный 3D-рефлекс на грани кристалла (кэшированный спрайт)
           const rimX = dep.x - (dx / dist) * 6;
           const rimY = dep.y - (dy / dist) * 6;
-          const rad = (dep.oreId === 'coal' ? 28 : 42) * dep.scale;
-
-          const g = ctx.createRadialGradient(rimX, rimY, 2, dep.x, dep.y, rad);
-          g.addColorStop(0, `rgba(255, 255, 250, ${(0.52 * strength).toFixed(3)})`);
-          g.addColorStop(0.35, `rgba(${glowRgb}, ${(0.38 * strength).toFixed(3)})`);
-          g.addColorStop(1, `rgba(${glowRgb}, 0)`);
-          ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.arc(dep.x, dep.y, rad, 0, TWO_PI);
-          ctx.fill();
+          const rad = (dep.oreId === 'coal' ? 22 : 34) * dep.scale;
+          const glintSpr = getRadialGlowSprite(`glint_${dep.oreId}`, '255, 255, 250', 0.28, glowRgb, 0.24, 0.35, 0.04);
+          drawRadialGlow(ctx, glintSpr, dep.x, dep.y, rad, strength);
 
           // Острая 4-лучевая звёздочка 3D-блика на гранях руды, реагирующая на угол падения света
           const glintPulse = 0.55 + 0.45 * Math.sin(this.time * 6.2 + dep.seed * 37 + cosO * 6);

@@ -5,8 +5,13 @@ import {
   WORLD_COLS,
   LAYERS,
   ORES,
+  ELEVATOR_DEPTHS,
+  LAYER_BLEND_HALF_METERS,
+  getLayerWaveAtX,
+  evalLayerBlendAt,
 } from './config.js';
 import { getSprite } from './sprites.js';
+import { drillAnimator } from './drillAnimator.js';
 
 const PX = 2;
 const CHUNK_PX = CHUNK_CELLS * CELL_SIZE; // 384x384 px на чанк
@@ -21,25 +26,50 @@ function hexToRgb(hex) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-// Мягкий рассеянный объёмный луч света (цепочка плавных радиальных градиентов без резких треугольных границ!)
+// ============================================================================
+// КЭШ ПРЕДРЕНДЕРЕННЫХ РАДИАЛЬНЫХ СВЕЧЕНИЙ (убирает 100+ createRadialGradient за кадр!)
+// ============================================================================
+const glowSpriteCache = new Map();
+const GLOW_SPRITE_SIZE = 96;
+const GLOW_HALF = GLOW_SPRITE_SIZE / 2;
+
+export function getRadialGlowSprite(key, rgb0, a0, rgbMid = rgb0, aMid = a0 * 0.4, midStop = 0.48, innerRatio = 0.05) {
+  let spr = glowSpriteCache.get(key);
+  if (spr) return spr;
+  spr = document.createElement('canvas');
+  spr.width = GLOW_SPRITE_SIZE;
+  spr.height = GLOW_SPRITE_SIZE;
+  const gctx = spr.getContext('2d');
+  const g = gctx.createRadialGradient(GLOW_HALF, GLOW_HALF, GLOW_HALF * innerRatio, GLOW_HALF, GLOW_HALF, GLOW_HALF);
+  g.addColorStop(0, `rgba(${rgb0}, ${a0})`);
+  if (midStop > 0 && midStop < 1) {
+    g.addColorStop(midStop, `rgba(${rgbMid}, ${aMid})`);
+  }
+  g.addColorStop(1, `rgba(${rgbMid}, 0)`);
+  gctx.fillStyle = g;
+  gctx.fillRect(0, 0, GLOW_SPRITE_SIZE, GLOW_SPRITE_SIZE);
+  glowSpriteCache.set(key, spr);
+  return spr;
+}
+
+export function drawRadialGlow(ctx, sprite, cx, cy, radius, alpha = 1) {
+  if (alpha <= 0.0025 || radius <= 0.5) return;
+  ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+  ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+  ctx.globalAlpha = 1;
+}
+
+// Мягкий рассеянный объёмный луч света на кэшированном спрайте без аллокаций CanvasGradient
 function drawSoftVolumetricBeam(ctx, x0, y0, x1, y1, rStart, rEnd, rgbStr, intensity, steps = 11) {
+  const spr = getRadialGlowSprite(`vbeam_${rgbStr}`, rgbStr, 1, rgbStr, 0.42, 0.45, 0.08);
   for (let i = 0; i < steps; i++) {
     const t = i / (steps - 1);
     const px = x0 + (x1 - x0) * t;
     const py = y0 + (y1 - y0) * t;
     const rad = rStart + (rEnd - rStart) * Math.pow(t, 0.92);
-    // Плавное затухание интенсивности от источника к краю
     const falloff = Math.pow(1 - t * 0.82, 1.35);
     const alpha = intensity * falloff;
-
-    const g = ctx.createRadialGradient(px, py, rad * 0.08, px, py, rad);
-    g.addColorStop(0, `rgba(${rgbStr}, ${alpha.toFixed(4)})`);
-    g.addColorStop(0.45, `rgba(${rgbStr}, ${(alpha * 0.42).toFixed(4)})`);
-    g.addColorStop(1, `rgba(${rgbStr}, 0)`);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(px, py, rad, 0, Math.PI * 2);
-    ctx.fill();
+    drawRadialGlow(ctx, spr, px, py, rad, alpha);
   }
 }
 
@@ -48,6 +78,7 @@ function drawSoftVolumetricBeam(ctx, x0, y0, x1, y1, rStart, rEnd, rgbStr, inten
 // ============================================================================
 const layerRockCache = new Map();
 const layerNormalCache = new Map();
+const layerPixelCache = new Map();
 let cavernBackNormal = null;
 let cavernBackHot = null;
 let cavernNormalMapNormal = null;
@@ -87,12 +118,13 @@ function createVoronoiRockData(layer, isCavernBg = false, isHotBg = false) {
 
   let cBase, cAcc, cSpec, cVein, cFleck, cCrack;
   if (isCavernBg) {
-    cBase = isHotBg ? [10, 4, 6] : [4, 5, 9];
-    cAcc = isHotBg ? [5, 2, 3] : [2, 3, 5];
-    cSpec = isHotBg ? [16, 6, 9] : [7, 9, 14];
-    cVein = isHotBg ? [26, 9, 10] : [9, 12, 18];
+    // Отчётливый глубинный сланцевый задник выкопанной пещеры (сразу отличается от плотной нетронутой породы!)
+    cBase = isHotBg ? [32, 13, 15] : [18, 25, 39];
+    cAcc = isHotBg ? [20, 8, 10] : [12, 17, 27];
+    cSpec = isHotBg ? [44, 18, 21] : [25, 34, 52];
+    cVein = isHotBg ? [62, 24, 18] : [29, 40, 60];
     cFleck = cSpec;
-    cCrack = isHotBg ? [3, 1, 2] : [1, 2, 4];
+    cCrack = isHotBg ? [13, 5, 7] : [9, 13, 21];
   } else {
     cBase = hexToRgb(layer.color);
     cAcc = hexToRgb(layer.accent);
@@ -222,15 +254,228 @@ function createVoronoiRockData(layer, isCavernBg = false, isHotBg = false) {
   }
 
   octx.putImageData(imgData, 0, 0);
-  return { canvas: off, normals: { size: S, data: normalData } };
+  return { canvas: off, normals: { size: S, data: normalData }, pixels: data };
+}
+
+// Бесшовная Hi-Bit пиксель-арт текстура тёмно-коричневой земли (комки почвы, слоистость, мелкие камешки + 3D-карта нормалей)
+function createDirtSoilData(layer) {
+  const S = CHUNK_PX / PX; // 192x192 текселей (PX = 2 -> 384x384 px, строго бесшовно)
+  const off = document.createElement('canvas');
+  off.width = CHUNK_PX;
+  off.height = CHUNK_PX;
+  const octx = off.getContext('2d');
+  const normalData = new Float32Array(S * S * 4);
+
+  const cBase = hexToRgb(layer.color);
+  const cAcc = hexToRgb(layer.accent);
+  const cSpec = hexToRgb(layer.speckle);
+  const cVein = hexToRgb(layer.vein);
+  const cFleck = hexToRgb(layer.fleck);
+  const cDeep = [12, 7, 4];
+  const cPebbleHi = [96, 68, 48];
+  const cPebbleMid = [66, 45, 30];
+
+  // Периодический 2D value-noise (частоты 8, 16, 32, 64 строго делят 192 -> идеальная бесшовность)
+  const hashGrid = (gx, gy, freq, seed) => {
+    const wx = ((gx % freq) + freq) % freq;
+    const wy = ((gy % freq) + freq) % freq;
+    let h = Math.imul(wx + 37, 374761393) ^ Math.imul(wy + 91, 668265263) ^ Math.imul(seed, 1274126177);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+
+  const samplePeriodic = (px, py, freqX, freqY, seed) => {
+    const fx = (px / S) * freqX;
+    const fy = (py / S) * freqY;
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    let tx = fx - x0;
+    let ty = fy - y0;
+    tx = tx * tx * (3 - 2 * tx);
+    ty = ty * ty * (3 - 2 * ty);
+    const v00 = hashGrid(x0, y0, freqX, seed);
+    const v10 = hashGrid(x0 + 1, y0, freqX, seed);
+    const v01 = hashGrid(x0, y0 + 1, freqX, seed);
+    const v11 = hashGrid(x0 + 1, y0 + 1, freqX, seed);
+    const a = v00 + (v10 - v00) * tx;
+    const b = v01 + (v11 - v01) * tx;
+    return a + (b - a) * ty;
+  };
+
+  // Генерируем небольшие встроенные камешки и плотные комки почвы
+  let pSeed = 42071;
+  const rand = () => {
+    pSeed = (pSeed * 16807) % 2147483647;
+    return (pSeed - 1) / 2147483646;
+  };
+  const pebbles = [];
+  for (let i = 0; i < 68; i++) {
+    pebbles.push({
+      x: rand() * S,
+      y: rand() * S,
+      rx: 1.7 + rand() * 1.9,
+      ry: 1.3 + rand() * 1.5,
+      bright: rand() > 0.45,
+    });
+  }
+
+  // 1. Строим карту высот H и карту камешков по всей 192x192 сетке
+  const heightMap = new Float32Array(S * S);
+  const pebbleMap = new Uint8Array(S * S); // 0 = земля, 1 = тёмный камешек, 2 = светлый камешек
+  const strataMap = new Float32Array(S * S);
+
+  for (let py = 0; py < S; py++) {
+    for (let px = 0; px < S; px++) {
+      const idx = py * S + px;
+      // Крупные и средние органические комки земли (слегка вытянутые по горизонтали)
+      const n1 = samplePeriodic(px, py, 8, 12, 11);
+      const n2 = samplePeriodic(px, py, 16, 24, 29);
+      const n3 = samplePeriodic(px, py, 32, 32, 53);
+      const n4 = samplePeriodic(px, py, 64, 64, 89);
+
+      // Мягкая волнистая горизонтальная слоистость почвы
+      const wave = Math.sin((py / S) * Math.PI * 2 * 6 + n1 * 4.2 + n2 * 1.6);
+      const strata = wave * 0.14;
+      strataMap[idx] = strata;
+
+      // Собираем комковатый рельеф с естественными тёмными порами/бороздками
+      let h = n1 * 0.44 + n2 * 0.28 + n3 * 0.18 + n4 * 0.1 + strata;
+      // Углубляем переходы между крупными земляными комками
+      if (n2 < 0.24) h -= (0.24 - n2) * 0.95;
+      heightMap[idx] = h;
+    }
+  }
+
+  // Впечатываем мелкие земляные камешки с выпуклой 3D-высотой
+  for (let i = 0; i < pebbles.length; i++) {
+    const p = pebbles[i];
+    const rMax = Math.ceil(Math.max(p.rx, p.ry)) + 1;
+    const cx = Math.floor(p.x);
+    const cy = Math.floor(p.y);
+    for (let dy = -rMax; dy <= rMax; dy++) {
+      const py = (((cy + dy) % S) + S) % S;
+      for (let dx = -rMax; dx <= rMax; dx++) {
+        const px = (((cx + dx) % S) + S) % S;
+        const nx = (dx + (cx - p.x)) / p.rx;
+        const ny = (dy + (cy - p.y)) / p.ry;
+        const d2 = nx * nx + ny * ny;
+        if (d2 < 1.0) {
+          const idx = py * S + px;
+          const dome = Math.sqrt(1 - d2);
+          heightMap[idx] += 0.34 * dome;
+          pebbleMap[idx] = p.bright ? 2 : 1;
+        } else if (d2 < 1.48) {
+          // Тонкая выемка вокруг камешка в земле
+          const idx = py * S + px;
+          heightMap[idx] -= 0.08 * (1 - (d2 - 1.0) / 0.48);
+        }
+      }
+    }
+  }
+
+  // 2. Вычисляем бесшовную 3D-карту нормалей и рендерим пиксель-арт текстуру земли
+  const imgData = octx.createImageData(CHUNK_PX, CHUNK_PX);
+  const data = imgData.data;
+  const bayer = [0, 2, 3, 1];
+
+  for (let py = 0; py < S; py++) {
+    const pyUp = (py - 1 + S) % S;
+    const pyDn = (py + 1) % S;
+    for (let px = 0; px < S; px++) {
+      const pxL = (px - 1 + S) % S;
+      const pxR = (px + 1) % S;
+      const idx = py * S + px;
+
+      const hC = heightMap[idx];
+      const dHdx = (heightMap[py * S + pxR] - heightMap[py * S + pxL]) * 4.4;
+      const dHdy = (heightMap[pyDn * S + px] - heightMap[pyUp * S + px]) * 4.4;
+
+      const hTex = ((px * 374761393 + py * 668265263) ^ (px * 127)) & 255;
+      const micro = (((hTex & 15) / 15) - 0.5) * 0.22;
+      const peb = pebbleMap[idx];
+
+      let nx = -dHdx + micro * 0.32;
+      let ny = -dHdy - micro * 0.28;
+      let nz = peb ? 0.62 : 0.78;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+
+      const bayerD = (bayer[((py & 1) << 1) | (px & 1)] - 1.5) * 0.075;
+      let ao = 0.52 + hC * 0.76 + micro * 0.65 + bayerD;
+      if (peb === 2) ao += 0.22;
+      else if (peb === 1) ao += 0.1;
+
+      const nOff = idx * 4;
+      normalData[nOff] = nx;
+      normalData[nOff + 1] = ny;
+      normalData[nOff + 2] = nz;
+      normalData[nOff + 3] = Math.max(0.2, Math.min(1.38, ao));
+
+      // Подбор тёмно-коричневого пиксель-арт тона с дитерингом и лёгким верхне-левым светом
+      const shade = hC - dHdx * 0.18 - dHdy * 0.24 + bayerD * 1.15;
+      let rgb;
+      if (peb === 2) {
+        rgb = shade > 0.62 ? cPebbleHi : cFleck;
+      } else if (peb === 1) {
+        rgb = shade > 0.54 ? cPebbleMid : cSpec;
+      } else if (shade < 0.27) {
+        rgb = cDeep;
+      } else if (shade < 0.4) {
+        rgb = cAcc;
+      } else if (shade < 0.51) {
+        rgb = cVein;
+      } else if (shade < 0.65) {
+        rgb = cBase;
+      } else if (shade < 0.78) {
+        rgb = cSpec;
+      } else {
+        rgb = cFleck;
+      }
+
+      // Мелкие органические крупинки и тёмные поры почвы
+      if (!peb) {
+        if (hTex === 9 || hTex === 10) rgb = cFleck;
+        else if (hTex === 33 || hTex === 34) rgb = cDeep;
+      }
+
+      const bx = px * PX;
+      const by = py * PX;
+      for (let oy = 0; oy < PX; oy++) {
+        const rowOff = ((by + oy) * CHUNK_PX + bx) * 4;
+        for (let ox = 0; ox < PX; ox++) {
+          const o = rowOff + ox * 4;
+          data[o] = rgb[0];
+          data[o + 1] = rgb[1];
+          data[o + 2] = rgb[2];
+          data[o + 3] = 255;
+        }
+      }
+    }
+  }
+
+  octx.putImageData(imgData, 0, 0);
+  return { canvas: off, normals: { size: S, data: normalData }, pixels: data };
 }
 
 function getLayerRockCanvas(lIdx) {
   if (layerRockCache.has(lIdx)) return layerRockCache.get(lIdx);
-  const { canvas, normals } = createVoronoiRockData(LAYERS[lIdx], false, false);
+  const layer = LAYERS[lIdx] || LAYERS[0];
+  const { canvas, normals, pixels } =
+    layer.id === 'dirt'
+      ? createDirtSoilData(layer)
+      : createVoronoiRockData(layer, false, false);
   layerRockCache.set(lIdx, canvas);
   layerNormalCache.set(lIdx, normals);
+  layerPixelCache.set(lIdx, pixels);
   return canvas;
+}
+
+function getLayerRockPixels(lIdx) {
+  if (layerPixelCache.has(lIdx)) return layerPixelCache.get(lIdx);
+  getLayerRockCanvas(lIdx);
+  return layerPixelCache.get(lIdx);
 }
 
 export function getLayerNormalMap(lIdx) {
@@ -242,14 +487,16 @@ export function getLayerNormalMap(lIdx) {
 function getCavernBackCanvas(isHot) {
   if (isHot) {
     if (!cavernBackHot) {
-      const { canvas, normals } = createVoronoiRockData(LAYERS[5], true, true);
+      const hotLayer = LAYERS.find((l) => l.id === 'magma') || LAYERS[LAYERS.length - 1];
+      const { canvas, normals } = createVoronoiRockData(hotLayer, true, true);
       cavernBackHot = canvas;
       cavernNormalMapHot = normals;
     }
     return cavernBackHot;
   }
   if (!cavernBackNormal) {
-    const { canvas, normals } = createVoronoiRockData(LAYERS[0], true, false);
+    const baseLayer = LAYERS.find((l) => l.id === 'soil') || LAYERS[0];
+    const { canvas, normals } = createVoronoiRockData(baseLayer, true, false);
     cavernBackNormal = canvas;
     cavernNormalMapNormal = normals;
   }
@@ -442,30 +689,90 @@ export function renderSky(ctx, w, h, camCenterX, camTop, zoom) {
   }
 }
 
+// Кэш спрайта копра без статичных тросов в проёмах (чтобы живые анимированные тросы проходили ЗА жёлто-чёрной балкой!)
+let cleanHeadframeCache = null;
+let cleanHeadframeSource = null;
+
+function getCleanHeadframe(img) {
+  if (!img) return null;
+  if (cleanHeadframeCache && cleanHeadframeSource === img) return cleanHeadframeCache;
+  const off = document.createElement('canvas');
+  off.width = img.naturalWidth || img.width;
+  off.height = img.naturalHeight || img.height;
+  const octx = off.getContext('2d');
+  octx.imageSmoothingEnabled = false;
+  octx.drawImage(img, 0, 0);
+  // Аккуратно стираем статичные обрывки тросов в верхнем и нижнем окнах копра, не трогая балки!
+  octx.clearRect(131, 61, 20, 73);
+  octx.clearRect(131, 155, 20, 46);
+  cleanHeadframeCache = off;
+  cleanHeadframeSource = img;
+  return off;
+}
+
+// Рисует пару витых стальных тросов с непрерывной прокруткой по cableOffset
+function drawAnimatedElevatorCables(ctx, spawnX, yTop, yBottom, cableOffset = 0) {
+  const startY = Math.floor(yTop / 2) * 2;
+  const endY = Math.ceil(yBottom / 2) * 2;
+  if (endY <= startY) return;
+
+  const scroll = Math.round(cableOffset);
+  for (let cy = startY; cy < endY; cy += 4) {
+    const h = Math.min(4, endY - cy);
+    const strand = (((cy - scroll) % 8) + 8) % 8;
+    const alt = strand < 4;
+
+    ctx.fillStyle = '#090a0d';
+    ctx.fillRect(spawnX - 9, cy, 5, h);
+    ctx.fillRect(spawnX + 4, cy, 5, h);
+
+    ctx.fillStyle = alt ? '#78808f' : '#3d4350';
+    ctx.fillRect(spawnX - 8, cy, 3, Math.min(2, h));
+    ctx.fillRect(spawnX + 5, cy, 3, Math.min(2, h));
+    if (h > 2) {
+      ctx.fillStyle = alt ? '#3d4350' : '#a3acb8';
+      ctx.fillRect(spawnX - 8, cy + 2, 3, h - 2);
+      ctx.fillRect(spawnX + 5, cy + 2, 3, h - 2);
+    }
+  }
+}
+
+// Вращающийся барабан лебёдки в верхней балке копра
+function drawHeadframeWinchDrum(ctx, spawnX, drumY, winchAngle = 0) {
+  const gx = Math.round(spawnX / PX) * PX;
+  const gy = Math.round(drumY / PX) * PX;
+  pxRect(ctx, gx, gy, -11, -5, 22, 10, '#0b0c10');
+  pxRect(ctx, gx, gy, -10, -4, 20, 8, '#2c2d33');
+  pxRect(ctx, gx, gy, -9, -3, 18, 2, '#5a5c66');
+  pxRect(ctx, gx, gy, -10, -5, 3, 10, '#484a52');
+  pxRect(ctx, gx, gy, 7, -5, 3, 10, '#484a52');
+
+  const phase = (((winchAngle * 4) % 4) + 4) % 4;
+  for (let row = -3; row <= 2; row += 2) {
+    const ry = Math.round(row + (phase % 2) - 0.5);
+    if (ry < -3 || ry > 3) continue;
+    const bright = (Math.floor(row + phase) & 1) === 0;
+    pxRect(ctx, gx, gy, -6, ry, 12, 1, bright ? '#858b99' : '#191b20');
+  }
+}
+
 // ============================================================================
 // 4. ПОВЕРХНОСТЬ: КРУПНЫЕ ГОРЫ, КОМПЛЕКСЫ И МЯГКИЙ РАССЕЯННЫЙ СВЕТ
 // ============================================================================
-export function renderSurface(ctx, spawnX, camCenterX) {
+export function renderSurface(ctx, spawnX, camCenterX, elevator = null) {
   const worldWidth = WORLD_COLS * TILE_SIZE;
   const now = performance.now();
 
   ctx.imageSmoothingEnabled = false;
 
-  // 1. Бесшовная широкая панорама гор и хвойного леса (ещё чуть выше, чтобы ближние ели и пики были максимально выразительными!)
+  // 1. Единая цельная панорама гор и плотного хвойного леса (один спрайт без склеек и тайлинга на весь Full HD + скролл и телефоны!)
   const bgMt = getSprite('bg_mountains_forest');
   if (bgMt) {
-    const srcH = Math.round(bgMt.height * 0.99);
-    const drawH = 680;
-    const drawW = Math.round((bgMt.width / srcH) * drawH); // ~2395 px на цикл — полностью бесшовно!
-    const parallaxOffset = Math.floor((camCenterX - spawnX) * 0.88);
-    const centerAnchor = Math.round(spawnX - drawW * 0.5) + parallaxOffset;
-
-    const minTile = Math.floor((camCenterX - 2800 - centerAnchor) / drawW);
-    const maxTile = Math.ceil((camCenterX + 2800 - centerAnchor) / drawW);
-    for (let k = minTile; k <= maxTile; k++) {
-      const tx = centerAnchor + k * drawW;
-      ctx.drawImage(bgMt, 0, 0, bgMt.width, srcH, tx, -drawH - 4, drawW, drawH);
-    }
+    const drawW = 2520;
+    const drawH = 960;
+    const parallaxOffset = Math.floor((camCenterX - spawnX) * 0.93);
+    const tx = Math.round(spawnX - drawW * 0.5) + parallaxOffset;
+    ctx.drawImage(bgMt, 0, 0, bgMt.width, bgMt.height, tx, -drawH + 2, drawW, drawH);
   }
 
   // 2. Объёмные облака переднего плана — плавно плывут ПЕРЕД горами, хребтами и долиной (мощная глубина!)
@@ -510,26 +817,11 @@ export function renderSurface(ctx, spawnX, camCenterX) {
     drawFgCloud(fgMid1, wrapWorld(2420, 0.72), -485, 380, 0.46, 0, true);
   }
 
-  // 3. Каменистая поверхность астероида (кроме проёма ствола шахты)
+  // 3. Сплошной железный пол до самых краёв карты (кроме проёма ствола шахты)
   const leftGap = spawnX - TILE_SIZE;
   const rightGap = spawnX + TILE_SIZE;
-  ctx.fillStyle = '#12161f';
-  ctx.fillRect(0, -14, leftGap, 16);
-  ctx.fillRect(rightGap, -14, worldWidth - rightGap, 16);
-  ctx.fillStyle = '#2b3445';
-  ctx.fillRect(0, -14, leftGap, 4);
-  ctx.fillRect(rightGap, -14, worldWidth - rightGap, 4);
-  ctx.fillStyle = '#4c5b75';
-  ctx.fillRect(0, -14, leftGap, 2);
-  ctx.fillRect(rightGap, -14, worldWidth - rightGap, 2);
-
-  for (let x = 20; x < worldWidth; x += 38) {
-    if (Math.abs(x - spawnX) < TILE_SIZE * 1.25) continue;
-    const gx = Math.floor(x / PX) * PX;
-    const hRock = 2 + (x % 3);
-    pxRect(ctx, gx, -14, 0, -hRock, 5 + (x % 6), hRock, '#1c222e');
-    pxRect(ctx, gx, -14, 1, -hRock, 3 + (x % 4), 1, '#586882');
-  }
+  drawConcretePad(ctx, 0, 0, leftGap);
+  drawConcretePad(ctx, rightGap, 0, worldWidth - rightGap);
 
   const domeW = 480;
   const domeH = 253;
@@ -540,10 +832,6 @@ export function renderSurface(ctx, spawnX, camCenterX) {
   const gantryW = 312;
   const gantryH = 264;
   const gantryX = Math.round(spawnX - gantryW / 2);
-
-  // Верхние бетонные плиты, бесшовно переходящие в подземный фундамент
-  drawConcretePad(ctx, domeX - 24, 0, domeW + 48);
-  drawConcretePad(ctx, fuelX - 18, 0, fuelW + 36);
 
   // Прожекторные вышки вокруг Купола
   drawFloodlightPole(ctx, domeX - 44, -8);
@@ -583,33 +871,204 @@ export function renderSurface(ctx, spawnX, camCenterX) {
 
   const headImg = getSprite('headframe');
   if (headImg) {
-    ctx.drawImage(headImg, gantryX, -gantryH - 4, gantryW, gantryH);
+    const cleanHead = getCleanHeadframe(headImg);
+    const cableOffset = elevator ? elevator.cableOffset : 0;
+    const winchAngle = elevator ? elevator.winchAngle : 0;
+    const deckY = elevator ? elevator.getDeckY() : -5;
+    const pulleyY = Math.round(deckY - 102);
+
+    // 1. Вращающийся барабан лебёдки + бегущие витые тросы ЗА балкой копра (от шкива до устья ствола или крюка платформы)
+    drawHeadframeWinchDrum(ctx, spawnX, -gantryH + 48, winchAngle);
+    drawAnimatedElevatorCables(ctx, spawnX, -gantryH + 54, Math.min(-2, pulleyY + 8), cableOffset);
+
+    // 2. Каркас копра поверх проходящих за ним тросов
+    ctx.drawImage(cleanHead || headImg, gantryX, -gantryH - 4, gantryW, gantryH);
 
     // 2 реальных промышленных плафона-прожектора под верхней балкой копра
     drawCanopyLampFixture(ctx, spawnX - 54, -gantryH + 62);
     drawCanopyLampFixture(ctx, spawnX + 54, -gantryH + 62);
+  }
 
-    // Витые пиксельные стальные тросы лифта (в едином стиле со спрайтом копра!)
-    for (let cy = -44; cy < 168; cy += 4) {
-      const alt = (cy / 4) % 2 === 0;
-      ctx.fillStyle = '#090a0d';
-      ctx.fillRect(spawnX - 9, cy, 5, 4);
-      ctx.fillRect(spawnX + 4, cy, 5, 4);
-      ctx.fillStyle = alt ? '#6b7280' : '#3f4552';
-      ctx.fillRect(spawnX - 8, cy, 3, 2);
-      ctx.fillRect(spawnX + 5, cy, 3, 2);
-      ctx.fillStyle = alt ? '#3f4552' : '#9ca3af';
-      ctx.fillRect(spawnX - 8, cy + 2, 3, 2);
-      ctx.fillRect(spawnX + 5, cy + 2, 3, 2);
+  // --- МЯГКИЙ, РЕАЛЬНО РАССЕЯННЫЙ ПАСС ОСВЕЩЕНИЯ ---
+  renderSurfaceLighting(
+    ctx,
+    spawnX,
+    domeX,
+    domeW,
+    domeH,
+    gantryX,
+    gantryW,
+    gantryH,
+    fuelX,
+    fuelW,
+    fuelH,
+    now,
+    elevator
+  );
+}
+
+// Спрайты станций лифта на каждом открытом уровне прокачки (1..unlockedLevel)
+export function renderElevatorStations(ctx, world, spawnX, unlockedLevel, selectedLevel, camTop, camBottom) {
+  const maxLvl = Math.max(1, Math.min(ELEVATOR_DEPTHS.length, unlockedLevel));
+
+  for (let lvl = 1; lvl <= maxLvl; lvl++) {
+    const depthMeters = ELEVATOR_DEPTHS[lvl - 1];
+    const deckY = Math.round(world.getStationBottomY(depthMeters));
+    if (deckY < camTop - 120 || deckY > camBottom + 120) continue;
+
+    const isSelected = lvl === selectedLevel;
+    const leftX = Math.round(spawnX - 96);
+    const rightX = Math.round(spawnX + 96);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+
+    // 1. Боковые стальные отбойники / упоры станции на колоннах ствола
+    for (const bx of [leftX, rightX - 24]) {
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(bx, deckY - 14, 24, 20);
+      ctx.fillStyle = '#2d2c32';
+      ctx.fillRect(bx + 2, deckY - 12, 20, 16);
+      ctx.fillStyle = '#535056';
+      ctx.fillRect(bx + 2, deckY - 12, 20, 2);
+      for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#eab308' : '#141418';
+        ctx.fillRect(bx + 4 + i * 4, deckY - 6, 4, 4);
+      }
+    }
+
+    // 2. Задняя панель станции и распределительный щиток
+    const boxW = 112;
+    const boxH = 34;
+    const boxX = Math.round(spawnX - boxW / 2);
+    const boxY = deckY - 56;
+
+    ctx.fillStyle = '#0a0b0f';
+    ctx.fillRect(boxX - 2, boxY - 2, boxW + 4, boxH + 4);
+    ctx.fillStyle = '#1e222b';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.fillStyle = '#383f4d';
+    ctx.fillRect(boxX, boxY, boxW, 2);
+    ctx.fillRect(boxX, boxY + boxH - 2, boxW, 2);
+
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(boxX + 4, boxY + 4, 2, 2);
+    ctx.fillRect(boxX + boxW - 6, boxY + 4, 2, 2);
+    ctx.fillRect(boxX + 4, boxY + boxH - 6, 2, 2);
+    ctx.fillRect(boxX + boxW - 6, boxY + boxH - 6, 2, 2);
+
+    // 3. Светодиодный маячок выбранной станции
+    ctx.fillStyle = '#090a0d';
+    ctx.fillRect(boxX + 8, boxY + 12, 10, 10);
+    ctx.fillStyle = isSelected ? '#4ade80' : '#f59e0b';
+    ctx.fillRect(boxX + 10, boxY + 14, 6, 6);
+
+    // 4. Табло с номером станции и глубиной
+    ctx.fillStyle = '#0d111a';
+    ctx.fillRect(boxX + 24, boxY + 7, boxW - 32, 20);
+    ctx.fillStyle = isSelected ? '#fde047' : '#cbd5e1';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`СТ.${lvl} • ${depthMeters}М`, boxX + 24 + (boxW - 32) / 2, boxY + 17);
+    ctx.textBaseline = 'alphabetic';
+
+    // 5. Мягкий отсвет от лампы станции
+    const stSpr = isSelected
+      ? getRadialGlowSprite('st_green', '74, 222, 128', 0.16, '74, 222, 128', 0.06, 0.5, 0.08)
+      : getRadialGlowSprite('st_amber', '251, 191, 36', 0.12, '251, 191, 36', 0.045, 0.5, 0.08);
+    drawRadialGlow(ctx, stSpr, spawnX, boxY + 17, 74, 1);
+
+    ctx.restore();
+  }
+}
+
+// Анимированная промышленная платформа-лифт (спрайт elevator_platform + бегущие тросы + вращающийся шкив + маячки)
+export function renderElevatorPlatform(ctx, spawnX, elevator) {
+  const deckY = elevator ? elevator.getDeckY() : -5;
+  const cableOffset = elevator ? elevator.cableOffset : 0;
+  const winchAngle = elevator ? elevator.winchAngle : 0;
+  const isMoving = elevator ? elevator.isMoving() : false;
+  const state = elevator ? elevator.state : 'IDLE_TOP';
+  const beaconPhase = elevator ? elevator.beaconPhase : 0;
+
+  const elevImg = getSprite('elevator_platform');
+  const elevW = 176;
+  const elevH = elevImg ? Math.round((elevImg.height / elevImg.width) * elevW) : 142;
+  // Уровень палубы внутри спрайта — 74% от верхнего края
+  const topY = Math.round(deckY - elevH * 0.74);
+  const leftX = Math.round(spawnX - elevW / 2);
+  const pulleyAttachY = topY + 10;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  // 1. Подземное продолжение бегущих витых стальных тросов (от устья ствола y = -2 вниз до шкива платформы)
+  if (pulleyAttachY > -2) {
+    drawAnimatedElevatorCables(ctx, spawnX, -2, pulleyAttachY, cableOffset);
+  }
+
+  // 2. Оригинальный Hi-Bit спрайт промышленной платформы-лифта
+  if (elevImg) {
+    ctx.drawImage(elevImg, leftX, topY, elevW, elevH);
+  }
+
+  // 3. Анимированное вращение верхнего шкива-ролика на траверсе платформы (src 120, 8 -> spawnX, topY + 6)
+  const shX = Math.round(spawnX);
+  const shY = topY + 6;
+  const spokeA = winchAngle * 1.4;
+  const sx1 = Math.round(Math.cos(spokeA) * 3);
+  const sy1 = Math.round(Math.sin(spokeA) * 3);
+  ctx.fillStyle = '#9ca3af';
+  ctx.fillRect(shX + sx1 - 1, shY + sy1 - 1, 2, 2);
+  ctx.fillRect(shX - sx1 - 1, shY - sy1 - 1, 2, 2);
+
+  // 4. Индикатор направления хода на передней балке настила (▼ спуск / ▲ подъём)
+  const indY = Math.round(deckY) + 8;
+  const pulse = 0.55 + 0.45 * Math.sin(beaconPhase);
+  if (isMoving) {
+    ctx.fillStyle = '#0b0d12';
+    ctx.fillRect(spawnX - 11, indY - 2, 22, 11);
+    ctx.fillStyle = '#181c26';
+    ctx.fillRect(spawnX - 9, indY - 1, 18, 9);
+    if (state === 'DESCENDING') {
+      ctx.fillStyle = pulse > 0.48 ? '#fbbf24' : '#b45309';
+      ctx.fillRect(spawnX - 5, indY, 10, 2);
+      ctx.fillRect(spawnX - 3, indY + 2, 6, 2);
+      ctx.fillRect(spawnX - 1, indY + 4, 2, 2);
+    } else {
+      ctx.fillStyle = pulse > 0.48 ? '#4ade80' : '#15803d';
+      ctx.fillRect(spawnX - 1, indY, 2, 2);
+      ctx.fillRect(spawnX - 3, indY + 2, 6, 2);
+      ctx.fillRect(spawnX - 5, indY + 4, 10, 2);
     }
   }
 
-  // Таблички на фундаменте под зданиями
-  drawIndustrialSign(ctx, domeX + domeW * 0.52, 22, 'БАЗА • АПГРЕЙДЫ', '#fbbf24');
-  drawIndustrialSign(ctx, fuelX + fuelW * 0.52, 22, 'ЗАПРАВКА', '#f87171');
+  // 5. Мягкое аддитивное свечение подпалубных оранжевых габаритов спрайта и индикатора
+  ctx.globalCompositeOperation = 'lighter';
+  const lampPulse = isMoving ? 0.5 + 0.5 * Math.abs(Math.sin(beaconPhase)) : 0.45;
+  const lampRad = isMoving ? 28 : 16;
+  const underY = topY + Math.round(elevH * 0.91);
+  const elevLampSpr = getRadialGlowSprite('elev_lamp', '255, 220, 120', 0.8, '249, 115, 22', 0.38, 0.4, 0.05);
+  drawRadialGlow(ctx, elevLampSpr, leftX + 10, underY, lampRad, lampPulse);
+  drawRadialGlow(ctx, elevLampSpr, leftX + elevW - 10, underY, lampRad, lampPulse);
 
-  // --- МЯГКИЙ, РЕАЛЬНО РАССЕЯННЫЙ ПАСС ОСВЕЩЕНИЯ ---
-  renderSurfaceLighting(ctx, spawnX, domeX, domeW, domeH, gantryX, gantryW, gantryH, fuelX, fuelW, fuelH, now);
+  // Тёплый рабочий свет внутри клети при спуске/подъёме под землёй
+  if (deckY > 8 || isMoving) {
+    const glowAlpha = isMoving ? 0.24 : Math.min(0.18, (deckY / 200) * 0.18);
+    const cageSpr = getRadialGlowSprite('elev_cage', '255, 240, 195', 1, '251, 191, 36', 0.38, 0.55, 0.06);
+    drawRadialGlow(ctx, cageSpr, spawnX, topY + 54, 76, glowAlpha);
+  }
+
+  if (isMoving) {
+    const indSpr =
+      state === 'DESCENDING'
+        ? getRadialGlowSprite('elev_ind_dn', '251, 191, 36', 0.42, '251, 191, 36', 0.16, 0.5, 0.08)
+        : getRadialGlowSprite('elev_ind_up', '74, 222, 128', 0.42, '74, 222, 128', 0.16, 0.5, 0.08);
+    drawRadialGlow(ctx, indSpr, spawnX, indY + 3, 26, pulse);
+  }
+
+  ctx.restore();
 }
 
 // Пиксель-арт плафон светильника (под навесом заправки и под балкой копра)
@@ -630,7 +1089,21 @@ function drawCanopyLampFixture(ctx, cx, topY) {
   pxRect(ctx, gx, gy, -3, 7, 6, 2, '#fffbeb');
 }
 
-function renderSurfaceLighting(ctx, spawnX, domeX, domeW, domeH, gantryX, gantryW, gantryH, fuelX, fuelW, fuelH, now) {
+function renderSurfaceLighting(
+  ctx,
+  spawnX,
+  domeX,
+  domeW,
+  domeH,
+  gantryX,
+  gantryW,
+  gantryH,
+  fuelX,
+  fuelW,
+  fuelH,
+  now,
+  elevator = null
+) {
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
 
@@ -701,20 +1174,24 @@ function renderSurfaceLighting(ctx, spawnX, domeX, domeW, domeH, gantryX, gantry
     drawSoftVolumetricBeam(ctx, sx, lampY + 4, sx, 110, 16, 62, '254, 242, 195', 0.125, 12);
   }
 
-  // Тёплые маячки сверху копра
-  const gPulse = 0.65 + 0.35 * Math.sin(now * 0.008);
+  // Тёплые маячки сверху копра (учащённо мигают во время движения лифта!)
+  const liftMoving = elevator ? elevator.isMoving() : false;
+  const gPulse = liftMoving
+    ? 0.45 + 0.55 * Math.abs(Math.sin(elevator.beaconPhase))
+    : 0.65 + 0.35 * Math.sin(now * 0.008);
+  const beaconRad = liftMoving ? 52 : 38;
   const beacons = [
     [gantryX + gantryW * 0.095, -gantryH + 6],
     [gantryX + gantryW * 0.905, -gantryH + 6],
   ];
   for (const [bx, by] of beacons) {
-    const bg = ctx.createRadialGradient(bx, by, 2, bx, by, 38);
-    bg.addColorStop(0, `rgba(255, 245, 200, ${(0.88 * gPulse).toFixed(3)})`);
-    bg.addColorStop(0.35, `rgba(251, 146, 60, ${(0.38 * gPulse).toFixed(3)})`);
+    const bg = ctx.createRadialGradient(bx, by, 2, bx, by, beaconRad);
+    bg.addColorStop(0, `rgba(255, 245, 200, ${(0.92 * gPulse).toFixed(3)})`);
+    bg.addColorStop(0.35, `rgba(251, 146, 60, ${(0.46 * gPulse).toFixed(3)})`);
     bg.addColorStop(1, 'rgba(245, 158, 11, 0)');
     ctx.fillStyle = bg;
     ctx.beginPath();
-    ctx.arc(bx, by, 38, 0, Math.PI * 2);
+    ctx.arc(bx, by, beaconRad, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -782,15 +1259,24 @@ function drawSoftFloodlight(ctx, poleX, groundY, targetX, targetY, now) {
 }
 
 function drawConcretePad(ctx, x, groundY, width) {
+  if (width <= 0) return;
   ctx.fillStyle = '#11141c';
-  ctx.fillRect(x, groundY - 8, width, 10);
-  ctx.fillStyle = '#3c3e45';
-  ctx.fillRect(x + 2, groundY - 8, width - 4, 3);
-  ctx.fillStyle = '#57575e';
-  ctx.fillRect(x + 2, groundY - 8, width - 4, 1);
-  ctx.fillStyle = '#1b1d24';
-  for (let px = x + 28; px < x + width - 16; px += 48) {
-    ctx.fillRect(px, groundY - 8, 2, 8);
+  ctx.fillRect(x, groundY - 10, width, 12);
+  ctx.fillStyle = '#2d3340';
+  ctx.fillRect(x, groundY - 10, width, 6);
+  ctx.fillStyle = '#474f61';
+  ctx.fillRect(x, groundY - 10, width, 3);
+  ctx.fillStyle = '#6b768f';
+  ctx.fillRect(x, groundY - 10, width, 1);
+
+  for (let px = x + 24; px < x + width - 8; px += 48) {
+    ctx.fillStyle = '#161922';
+    ctx.fillRect(px, groundY - 10, 2, 10);
+    ctx.fillStyle = '#78849e';
+    ctx.fillRect(px + 4, groundY - 7, 2, 2);
+    if (px + 42 < x + width) {
+      ctx.fillRect(px + 40, groundY - 7, 2, 2);
+    }
   }
 }
 
@@ -960,6 +1446,175 @@ function drawFoundationCell(octx, lx, ly, c, r, openB) {
   }
 }
 
+// Палитра чётких 3D-кромок на границе выкопанного туннеля и цельной породы (верх / бок / низ / блик)
+const LAYER_RIM_PALETTE = [
+  { top: '#6b452c', side: '#4c301e', bot: '#331f13', hi: '#8f5e3e' }, // 0: dirt (земля)
+  { top: '#586882', side: '#3d4a60', bot: '#2c3648', hi: '#7b8eab' }, // 1: soil
+  { top: '#7d5648', side: '#5a3d33', bot: '#3f2a23', hi: '#a37463' }, // 2: clay
+  { top: '#506f8f', side: '#39516b', bot: '#293b4f', hi: '#7397bd' }, // 3: limestone
+  { top: '#60648f', side: '#44486b', bot: '#30334d', hi: '#8489ba' }, // 4: granite
+  { top: '#515c82', side: '#3a4361', bot: '#282e45', hi: '#7482b3' }, // 5: basalt
+  { top: '#bd5a30', side: '#873b1d', bot: '#5c2512', hi: '#eb8349' }, // 6: magma
+  { top: '#dfa03c', side: '#a16c20', bot: '#6e4712', hi: '#fcd36a' }, // 7: core
+];
+
+// Кэш квантованных переходных палитр кромок (17 шагов на каждую границу слоёв -> 0 аллокаций при бурении!)
+const RIM_BLEND_STEPS = 16;
+const rimBlendCache = new Map();
+
+function lerpHexColor(hexA, hexB, t) {
+  const a = hexToRgb(hexA);
+  const b = hexToRgb(hexB);
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgb(${r},${g},${bl})`;
+}
+
+function getBlendedRimPalette(aIdx, bIdx, t) {
+  const rimA = LAYER_RIM_PALETTE[aIdx] || LAYER_RIM_PALETTE[0];
+  if (aIdx === bIdx || t <= 0.03) return rimA;
+  const rimB = LAYER_RIM_PALETTE[bIdx] || rimA;
+  if (t >= 0.97) return rimB;
+  const step = Math.max(1, Math.min(RIM_BLEND_STEPS - 1, Math.round(t * RIM_BLEND_STEPS)));
+  const key = (aIdx << 12) | (bIdx << 6) | step;
+  let cached = rimBlendCache.get(key);
+  if (!cached) {
+    const kt = step / RIM_BLEND_STEPS;
+    cached = {
+      top: lerpHexColor(rimA.top, rimB.top, kt),
+      side: lerpHexColor(rimA.side, rimB.side, kt),
+      bot: lerpHexColor(rimA.bot, rimB.bot, kt),
+      hi: lerpHexColor(rimA.hi, rimB.hi, kt),
+    };
+    rimBlendCache.set(key, cached);
+  }
+  return cached;
+}
+
+// Быстрая проверка, может ли ряд чанков cy в принципе пересекать зону смешивания слоёв
+function chunkRowOverlapsTransition(cy) {
+  const minMeterY = (cy * CHUNK_PX) / TILE_SIZE - 3.7;
+  const maxMeterY = ((cy + 1) * CHUNK_PX) / TILE_SIZE + 3.7;
+  const margin = LAYER_BLEND_HALF_METERS + 1.45;
+  for (let i = 0; i < LAYERS.length - 1; i++) {
+    const bound = LAYERS[i].maxRow + 0.5;
+    if (bound + margin >= minMeterY && bound - margin <= maxMeterY) return true;
+  }
+  return false;
+}
+
+function isCellNearLayerTransition(wxMid, wyMid) {
+  const baseMeterY = wyMid / TILE_SIZE + getLayerWaveAtX(wxMid);
+  const margin = LAYER_BLEND_HALF_METERS + 1.45;
+  for (let i = 0; i < LAYERS.length - 1; i++) {
+    const bound = LAYERS[i].maxRow + 0.5;
+    if (Math.abs(baseMeterY - bound) <= margin) return true;
+  }
+  return false;
+}
+
+// Предзапечённые статические 384x384 листы смешанной породы для переходных чанков (1 putImageData один раз вместо 256 за кадр!)
+const blendedChunkRockCache = new Map();
+let sharedChunkImgData = null;
+const _chunkCellBlend = { a: 0, b: 0, t: 0 };
+const _chunkPixBlend = { a: 0, b: 0, t: 0 };
+const _chunkWaveX = new Float32Array(CHUNK_PX / PX);
+
+function getChunkBlendedRockCanvas(cx, cy) {
+  const key = `${cx}_${cy}`;
+  let cached = blendedChunkRockCache.get(key);
+  if (cached) return cached;
+
+  const off = document.createElement('canvas');
+  off.width = CHUNK_PX;
+  off.height = CHUNK_PX;
+  const bctx = off.getContext('2d');
+  if (!sharedChunkImgData) {
+    sharedChunkImgData = bctx.createImageData(CHUNK_PX, CHUNK_PX);
+  }
+  const out = sharedChunkImgData.data;
+  const S = CHUNK_PX / PX; // 192 текселя 2x2 на чанк 384x384
+  const chunkWx0 = cx * CHUNK_PX;
+  const chunkWy0 = cy * CHUNK_PX;
+
+  for (let tx = 0; tx < S; tx++) {
+    _chunkWaveX[tx] = getLayerWaveAtX(chunkWx0 + tx * PX);
+  }
+
+  for (let ty = 0; ty < S; ty++) {
+    const wy = chunkWy0 + ty * PX;
+    const py = ty * PX;
+    const nRow = ty * S;
+
+    for (let tx = 0; tx < S; tx++) {
+      const wx = chunkWx0 + tx * PX;
+      evalLayerBlendAt(wx, wy, _chunkPixBlend, _chunkWaveX[tx]);
+
+      const px = tx * PX;
+      const pOff = (py * CHUNK_PX + px) * 4;
+      const aIdx = _chunkPixBlend.a;
+      const bIdx = _chunkPixBlend.b;
+      const t = _chunkPixBlend.t;
+
+      let r, g, b;
+      if (t <= 0.001 || aIdx === bIdx) {
+        const pixA = getLayerRockPixels(aIdx);
+        r = pixA[pOff];
+        g = pixA[pOff + 1];
+        b = pixA[pOff + 2];
+      } else if (t >= 0.999) {
+        const pixB = getLayerRockPixels(bIdx);
+        r = pixB[pOff];
+        g = pixB[pOff + 1];
+        b = pixB[pOff + 2];
+      } else {
+        const pixA = getLayerRockPixels(aIdx);
+        const pixB = getLayerRockPixels(bIdx);
+        const normA = getLayerNormalMap(aIdx).data;
+        const normB = getLayerNormalMap(bIdx).data;
+        const nOff = (nRow + tx) * 4;
+        const aoA = normA[nOff + 3];
+        const aoB = normB[nOff + 3];
+
+        let tb = t + (aoB - aoA) * 0.28 * (1 - Math.abs(t * 2 - 1));
+        if (tb < 0) tb = 0;
+        else if (tb > 1) tb = 1;
+        tb = tb * tb * (3 - 2 * tb);
+        const invTb = 1 - tb;
+
+        r = (pixA[pOff] * invTb + pixB[pOff] * tb) | 0;
+        g = (pixA[pOff + 1] * invTb + pixB[pOff + 1] * tb) | 0;
+        b = (pixA[pOff + 2] * invTb + pixB[pOff + 2] * tb) | 0;
+      }
+
+      const row0 = (py * CHUNK_PX + px) * 4;
+      const row1 = row0 + CHUNK_PX * 4;
+      out[row0] = r;
+      out[row0 + 1] = g;
+      out[row0 + 2] = b;
+      out[row0 + 3] = 255;
+      out[row0 + 4] = r;
+      out[row0 + 5] = g;
+      out[row0 + 6] = b;
+      out[row0 + 7] = 255;
+
+      out[row1] = r;
+      out[row1 + 1] = g;
+      out[row1 + 2] = b;
+      out[row1 + 3] = 255;
+      out[row1 + 4] = r;
+      out[row1 + 5] = g;
+      out[row1 + 6] = b;
+      out[row1 + 7] = 255;
+    }
+  }
+
+  bctx.putImageData(sharedChunkImgData, 0, 0);
+  blendedChunkRockCache.set(key, off);
+  return off;
+}
+
 function rebuildChunk(world, cx, cy) {
   const key = `${cx}_${cy}`;
   let off = chunkCanvases.get(key);
@@ -975,17 +1630,18 @@ function rebuildChunk(world, cx, cy) {
 
   const baseC = cx * CHUNK_CELLS;
   const baseR = cy * CHUNK_CELLS;
-  const isHotChunk = baseR > 145 * 4;
+  const isHotChunk = baseR > 150 * 4;
 
   // 1. Бесшовная тёмная задняя стенка выкопанной пещеры
   octx.drawImage(getCavernBackCanvas(isHotChunk), 0, 0);
 
-  // 2. Промышленный ствол лифта под копром (в 100% едином стиле с верхним копром!)
+  // 2. Промышленный ствол лифта под копром (динамическая глубина world.shaftBottomRow!)
   const centerCell = Math.floor(world.cols / 2);
-  if (baseR < 10) {
+  const shaftLimitRow = (world.shaftBottomRow || 13) + 1;
+  if (baseR < shaftLimitRow) {
     for (let lr = 0; lr < CHUNK_CELLS; lr++) {
       const r = baseR + lr;
-      if (r >= 9) break;
+      if (r >= shaftLimitRow) break;
       for (let lc = 0; lc < CHUNK_CELLS; lc++) {
         const c = baseC + lc;
         if (c >= centerCell - 4 && c < centerCell + 4 && !world.isSolid(c, r)) {
@@ -995,7 +1651,53 @@ function rebuildChunk(world, cx, cy) {
     }
   }
 
-  // 3. Цельная скальная порода и фундамент по микро-клеткам 24x24
+  // 3. Внутренняя 3D-тень (Inner Drop Shadow) вдоль стен выкопанных пещер — чётко выделяет вырезанную глубину туннеля!
+  for (let lr = 0; lr < CHUNK_CELLS; lr++) {
+    const r = baseR + lr;
+    if (r >= world.rows) break;
+    const ly = lr * CELL_SIZE;
+    for (let lc = 0; lc < CHUNK_CELLS; lc++) {
+      const c = baseC + lc;
+      if (c >= world.cols) break;
+      if (world.isSolid(c, r)) continue;
+      // В стволе лифта свои тени
+      if (r < shaftLimitRow && c >= centerCell - 4 && c < centerCell + 4) continue;
+
+      const lx = lc * CELL_SIZE;
+      const wallT = r > 0 && world.isSolid(c, r - 1);
+      const wallB = world.isSolid(c, r + 1);
+      const wallL = world.isSolid(c - 1, r);
+      const wallR = world.isSolid(c + 1, r);
+
+      if (wallT) {
+        octx.fillStyle = 'rgba(3, 5, 10, 0.68)';
+        octx.fillRect(lx, ly, CELL_SIZE, 6);
+        octx.fillStyle = 'rgba(3, 5, 10, 0.32)';
+        octx.fillRect(lx, ly + 6, CELL_SIZE, 4);
+      }
+      if (wallB) {
+        octx.fillStyle = 'rgba(3, 5, 10, 0.45)';
+        octx.fillRect(lx, ly + CELL_SIZE - 4, CELL_SIZE, 4);
+      }
+      if (wallL) {
+        octx.fillStyle = 'rgba(3, 5, 10, 0.56)';
+        octx.fillRect(lx, ly, 4, CELL_SIZE);
+        octx.fillStyle = 'rgba(3, 5, 10, 0.24)';
+        octx.fillRect(lx + 4, ly, 4, CELL_SIZE);
+      }
+      if (wallR) {
+        octx.fillStyle = 'rgba(3, 5, 10, 0.56)';
+        octx.fillRect(lx + CELL_SIZE - 4, ly, 4, CELL_SIZE);
+        octx.fillStyle = 'rgba(3, 5, 10, 0.24)';
+        octx.fillRect(lx + CELL_SIZE - 8, ly, 4, CELL_SIZE);
+      }
+    }
+  }
+
+  // 4. Цельная скальная порода и фундамент по микро-клеткам 24x24
+  const chunkHasTransition = chunkRowOverlapsTransition(cy);
+  const blendedRockTex = chunkHasTransition ? getChunkBlendedRockCanvas(cx, cy) : null;
+
   for (let lr = 0; lr < CHUNK_CELLS; lr++) {
     const r = baseR + lr;
     if (r >= world.rows) break;
@@ -1031,80 +1733,162 @@ function rebuildChunk(world, cx, cy) {
         continue;
       }
 
-      const lIdx = world.layerIdx[r * world.cols + c];
-      const layer = LAYERS[lIdx];
-      const rockTex = getLayerRockCanvas(lIdx);
+      // Твёрдый гранитный валун (solid = 4): монолитный светло-графитовый камень с резкими гранями
+      if (world.isBoulder(c, r)) {
+        const openT = r > 0 && !world.isBoulder(c, r - 1);
+        const openB2 = !world.isBoulder(c, r + 1);
+        const openL = !world.isBoulder(c - 1, r);
+        const openR = !world.isBoulder(c + 1, r);
+        const h = (c * 37 + r * 71) & 15;
+
+        octx.fillStyle = '#333a47';
+        octx.fillRect(lx, ly, CELL_SIZE, CELL_SIZE);
+        octx.fillStyle = '#465063';
+        octx.fillRect(lx + 2, ly + 2, CELL_SIZE - 4, CELL_SIZE - 6);
+        // Диагональная каменная фактура и кварцевые вкрапления
+        octx.fillStyle = '#242934';
+        octx.fillRect(lx + ((h * 3) % 14), ly + 10, 10, 4);
+        octx.fillStyle = '#6f7d96';
+        octx.fillRect(lx + 4 + (h % 6), ly + 4, 6, 2);
+        if (h % 3 === 0) {
+          octx.fillStyle = '#94a3b8';
+          octx.fillRect(lx + 14, ly + 6, 2, 2);
+        }
+        // Чёткая тёмная грань валуна по периметру
+        if (openT) {
+          octx.fillStyle = '#090b10';
+          octx.fillRect(lx, ly, CELL_SIZE, 2);
+          octx.fillStyle = '#7c8aa3';
+          octx.fillRect(lx + 2, ly + 2, CELL_SIZE - 4, 3);
+        }
+        if (openB2) {
+          octx.fillStyle = '#090b10';
+          octx.fillRect(lx, ly + CELL_SIZE - 3, CELL_SIZE, 3);
+        }
+        if (openL) {
+          octx.fillStyle = '#090b10';
+          octx.fillRect(lx, ly, 2, CELL_SIZE);
+          octx.fillStyle = '#5c677d';
+          octx.fillRect(lx + 2, ly + 2, 2, CELL_SIZE - 4);
+        }
+        if (openR) {
+          octx.fillStyle = '#090b10';
+          octx.fillRect(lx + CELL_SIZE - 2, ly, 2, CELL_SIZE);
+        }
+        continue;
+      }
+
+      const wx0 = c * CELL_SIZE;
+      const wy0 = r * CELL_SIZE;
+      const nearTransition = chunkHasTransition && isCellNearLayerTransition(wx0 + 12, wy0 + 12);
+
+      let rim;
+      if (nearTransition) {
+        evalLayerBlendAt(wx0 + 12, wy0 + 12, _chunkCellBlend);
+        rim = getBlendedRimPalette(_chunkCellBlend.a, _chunkCellBlend.b, _chunkCellBlend.t);
+        octx.drawImage(blendedRockTex, lx, ly, CELL_SIZE, CELL_SIZE, lx, ly, CELL_SIZE, CELL_SIZE);
+      } else {
+        const lIdx = world.layerIdx[r * world.cols + c];
+        rim = LAYER_RIM_PALETTE[lIdx] || LAYER_RIM_PALETTE[0];
+        const rockTex = getLayerRockCanvas(lIdx);
+        // Бесшовный кусок 24x24 из 384x384 текстуры слоя
+        octx.drawImage(rockTex, lx, ly, CELL_SIZE, CELL_SIZE, lx, ly, CELL_SIZE, CELL_SIZE);
+      }
 
       const openT = r > 0 && !world.isSolid(c, r - 1);
       const openL = !world.isSolid(c - 1, r);
       const openR = !world.isSolid(c + 1, r);
       const isEdge = openT || openB || openL || openR || r === 0;
 
-      // Бесшовный кусок 24x24 из 384x384 текстуры Вороного
-      octx.drawImage(rockTex, lx, ly, CELL_SIZE, CELL_SIZE, lx, ly, CELL_SIZE, CELL_SIZE);
-
-      // Скошенные углы пещер (органичный силуэт без квадратных ступенек)
+      // Скошенные углы пещер (органичный силуэт + выразительная каменная фаска угла!)
       const bgTex = getCavernBackCanvas(isHotChunk);
       const cutSize = 8;
       if ((openT || r === 0) && openL) {
         octx.drawImage(bgTex, lx, ly, cutSize, 4, lx, ly, cutSize, 4);
         octx.drawImage(bgTex, lx, ly + 4, 4, 4, lx, ly + 4, 4, 4);
-        octx.fillStyle = '#06080d';
+        octx.fillStyle = '#04060a';
         octx.fillRect(lx + 4, ly + 2, 4, 2);
         octx.fillRect(lx + 2, ly + 4, 4, 2);
+        octx.fillStyle = rim.top;
+        octx.fillRect(lx + 6, ly + 4, 4, 2);
+        octx.fillRect(lx + 4, ly + 6, 4, 2);
       }
       if ((openT || r === 0) && openR) {
         octx.drawImage(bgTex, lx + CELL_SIZE - cutSize, ly, cutSize, 4, lx + CELL_SIZE - cutSize, ly, cutSize, 4);
         octx.drawImage(bgTex, lx + CELL_SIZE - 4, ly + 4, 4, 4, lx + CELL_SIZE - 4, ly + 4, 4, 4);
-        octx.fillStyle = '#06080d';
+        octx.fillStyle = '#04060a';
         octx.fillRect(lx + CELL_SIZE - 8, ly + 2, 4, 2);
         octx.fillRect(lx + CELL_SIZE - 6, ly + 4, 4, 2);
+        octx.fillStyle = rim.top;
+        octx.fillRect(lx + CELL_SIZE - 10, ly + 4, 4, 2);
+        octx.fillRect(lx + CELL_SIZE - 8, ly + 6, 4, 2);
       }
       if (openB && openL) {
         octx.drawImage(bgTex, lx, ly + CELL_SIZE - 4, cutSize, 4, lx, ly + CELL_SIZE - 4, cutSize, 4);
         octx.drawImage(bgTex, lx, ly + CELL_SIZE - 8, 4, 4, lx, ly + CELL_SIZE - 8, 4, 4);
-        octx.fillStyle = '#06080d';
+        octx.fillStyle = '#04060a';
         octx.fillRect(lx + 4, ly + CELL_SIZE - 4, 4, 2);
         octx.fillRect(lx + 2, ly + CELL_SIZE - 6, 4, 2);
+        octx.fillStyle = rim.side;
+        octx.fillRect(lx + 6, ly + CELL_SIZE - 6, 4, 2);
+        octx.fillRect(lx + 4, ly + CELL_SIZE - 8, 4, 2);
       }
       if (openB && openR) {
         octx.drawImage(bgTex, lx + CELL_SIZE - cutSize, ly + CELL_SIZE - 4, cutSize, 4, lx + CELL_SIZE - cutSize, ly + CELL_SIZE - 4, cutSize, 4);
         octx.drawImage(bgTex, lx + CELL_SIZE - 4, ly + CELL_SIZE - 8, 4, 4, lx + CELL_SIZE - 4, ly + CELL_SIZE - 8, 4, 4);
-        octx.fillStyle = '#06080d';
+        octx.fillStyle = '#04060a';
         octx.fillRect(lx + CELL_SIZE - 8, ly + CELL_SIZE - 4, 4, 2);
         octx.fillRect(lx + CELL_SIZE - 6, ly + CELL_SIZE - 6, 4, 2);
+        octx.fillStyle = rim.side;
+        octx.fillRect(lx + CELL_SIZE - 10, ly + CELL_SIZE - 6, 4, 2);
+        octx.fillRect(lx + CELL_SIZE - 8, ly + CELL_SIZE - 8, 4, 2);
       }
 
-      // Неровный скальный рельеф на открытых гранях пещеры
+      // Чёткая 3D-фаска и контур на открытых гранях пещеры (мгновенно отделяет цельную породу от выкопанного хода!)
       const jag = (c * 17 + r * 31) & 3;
+      const trimL = openL ? 6 : 0;
+      const trimR = openR ? 6 : 0;
+      const trimT = openT || r === 0 ? 6 : 0;
+      const trimB = openB ? 6 : 0;
+
       if (openT || r === 0) {
-        octx.fillStyle = '#06080d';
-        octx.fillRect(lx + (openL ? 6 : 0), ly, CELL_SIZE - (openL ? 6 : 0) - (openR ? 6 : 0), 2);
-        octx.fillStyle = layer.speckle;
-        octx.fillRect(lx + (openL ? 6 : 0), ly + 2, CELL_SIZE - (openL ? 6 : 0) - (openR ? 6 : 0), 2 + (jag === 0 ? 2 : 0));
-        octx.fillStyle = layer.fleck;
-        octx.fillRect(lx + 4 + jag * 2, ly + 2, 10, 2);
+        const wSpan = CELL_SIZE - trimL - trimR;
+        octx.fillStyle = '#04060a';
+        octx.fillRect(lx + trimL, ly, wSpan, 2);
+        octx.fillStyle = rim.top;
+        octx.fillRect(lx + trimL, ly + 2, wSpan, 4 + (jag === 0 ? 2 : 0));
+        octx.fillStyle = rim.hi;
+        octx.fillRect(lx + trimL + jag * 2, ly + 2, Math.max(4, wSpan - 6), 2);
       }
       if (openB) {
-        octx.fillStyle = '#05070b';
-        octx.fillRect(lx + (openL ? 6 : 0), ly + CELL_SIZE - 2, CELL_SIZE - (openL ? 6 : 0) - (openR ? 6 : 0), 2);
-        octx.fillStyle = layer.accent;
-        octx.fillRect(lx + (openL ? 6 : 0), ly + CELL_SIZE - 4 - (jag === 1 ? 2 : 0), CELL_SIZE - (openL ? 6 : 0) - (openR ? 6 : 0), 2 + (jag === 1 ? 2 : 0));
+        const wSpan = CELL_SIZE - trimL - trimR;
+        octx.fillStyle = '#04060a';
+        octx.fillRect(lx + trimL, ly + CELL_SIZE - 2, wSpan, 2);
+        octx.fillStyle = rim.bot;
+        octx.fillRect(lx + trimL, ly + CELL_SIZE - 6 - (jag === 1 ? 2 : 0), wSpan, 4 + (jag === 1 ? 2 : 0));
+        octx.fillStyle = rim.side;
+        octx.fillRect(lx + trimL + (jag & 1) * 2, ly + CELL_SIZE - 4, Math.max(4, wSpan - 4), 2);
       }
       if (openL) {
-        octx.fillStyle = '#06080d';
-        octx.fillRect(lx, ly + (openT || r === 0 ? 6 : 0), 2, CELL_SIZE - (openT || r === 0 ? 6 : 0) - (openB ? 6 : 0));
-        octx.fillStyle = layer.accent;
-        octx.fillRect(lx + 2, ly + (openT || r === 0 ? 6 : 0), 2, CELL_SIZE - (openT || r === 0 ? 6 : 0) - (openB ? 6 : 0));
+        const hSpan = CELL_SIZE - trimT - trimB;
+        octx.fillStyle = '#04060a';
+        octx.fillRect(lx, ly + trimT, 2, hSpan);
+        octx.fillStyle = rim.side;
+        octx.fillRect(lx + 2, ly + trimT, 4 + (jag === 2 ? 2 : 0), hSpan);
+        octx.fillStyle = rim.top;
+        octx.fillRect(lx + 2, ly + trimT + (jag & 1) * 2, 2, Math.max(4, hSpan - 4));
       }
       if (openR) {
-        octx.fillStyle = '#06080d';
-        octx.fillRect(lx + CELL_SIZE - 2, ly + (openT || r === 0 ? 6 : 0), 2, CELL_SIZE - (openT || r === 0 ? 6 : 0) - (openB ? 6 : 0));
-        octx.fillStyle = layer.accent;
-        octx.fillRect(lx + CELL_SIZE - 4, ly + (openT || r === 0 ? 6 : 0), 2, CELL_SIZE - (openT || r === 0 ? 6 : 0) - (openB ? 6 : 0));
+        const hSpan = CELL_SIZE - trimT - trimB;
+        octx.fillStyle = '#04060a';
+        octx.fillRect(lx + CELL_SIZE - 2, ly + trimT, 2, hSpan);
+        octx.fillStyle = rim.side;
+        octx.fillRect(lx + CELL_SIZE - 6 - (jag === 3 ? 2 : 0), ly + trimT, 4 + (jag === 3 ? 2 : 0), hSpan);
+        octx.fillStyle = rim.top;
+        octx.fillRect(lx + CELL_SIZE - 4, ly + trimT + (jag & 1) * 2, 2, Math.max(4, hSpan - 4));
       }
 
-      // Плавное затемнение вглубь массива (без эффекта полусломанного тайла!)
+      // Плавное затемнение вглубь нетронутого массива породы (отделяет толщу скалы от открытых кромок стен!)
       if (!isEdge) {
         const near2 =
           !world.isSolid(c - 2, r) ||
@@ -1123,11 +1907,21 @@ function rebuildChunk(world, cx, cy) {
             !world.isSolid(c, r + 3));
 
         octx.fillStyle = near2
-          ? 'rgba(2, 3, 6, 0.36)'
+          ? 'rgba(2, 3, 6, 0.34)'
           : near3
           ? 'rgba(2, 3, 6, 0.56)'
           : 'rgba(2, 3, 6, 0.72)';
         octx.fillRect(lx, ly, CELL_SIZE, CELL_SIZE);
+      }
+
+      // Усиленная оболочка рудного кармана (solid = 5): плотный тёмно-минеральный панцирь с золотистыми трещинами
+      if (world.isPocketShell(c, r)) {
+        octx.fillStyle = 'rgba(28, 18, 42, 0.48)';
+        octx.fillRect(lx, ly, CELL_SIZE, CELL_SIZE);
+        const ph = (c * 29 + r * 53) & 7;
+        octx.fillStyle = ph < 3 ? 'rgba(250, 204, 21, 0.35)' : 'rgba(148, 163, 184, 0.25)';
+        octx.fillRect(lx + 4 + ph, ly + 6, 8, 2);
+        octx.fillRect(lx + 10, ly + 14, 6, 2);
       }
     }
   }
@@ -1155,6 +1949,58 @@ export function renderWorldChunks(ctx, world, camLeft, camTop, camRight, camBott
       ctx.drawImage(chunkCanvas, cx * CHUNK_PX, cy * CHUNK_PX);
     }
   }
+
+  // Лёгкая отрисовка пиксельных трещин поверх частично надбуренных клеток (без пересборки чанков!)
+  if (world.damagedCells && world.damagedCells.size > 0) {
+    renderDamagedCellCracks(ctx, world, camLeft, camTop, camRight, camBottom);
+  }
+}
+
+function renderDamagedCellCracks(ctx, world, camLeft, camTop, camRight, camBottom) {
+  const cols = world.cols;
+  const hpArr = world.hp;
+  const maxHpArr = world.maxHp;
+
+  for (const idx of world.damagedCells) {
+    const r = (idx / cols) | 0;
+    const c = idx - r * cols;
+    const wx = c * CELL_SIZE;
+    const wy = r * CELL_SIZE;
+    if (wx + CELL_SIZE < camLeft || wx > camRight || wy + CELL_SIZE < camTop || wy > camBottom) {
+      continue;
+    }
+    const mHp = maxHpArr[idx];
+    if (!mHp || !isFinite(mHp)) continue;
+    const dmg = 1 - hpArr[idx] / mHp;
+    if (dmg < 0.08) continue;
+
+    const variant = (c * 17 + r * 31) & 3;
+    ctx.fillStyle = '#030508';
+    // Стадия 1: центральный разлом
+    if (variant & 1) {
+      ctx.fillRect(wx + 6, wy + 10, 6, 2);
+      ctx.fillRect(wx + 10, wy + 12, 6, 2);
+    } else {
+      ctx.fillRect(wx + 10, wy + 6, 2, 6);
+      ctx.fillRect(wx + 12, wy + 10, 2, 6);
+    }
+    // Стадия 2: ветвящаяся трещина
+    if (dmg > 0.38) {
+      ctx.fillRect(wx + 4, wy + 6, 4, 2);
+      ctx.fillRect(wx + 14, wy + 16, 6, 2);
+      ctx.fillStyle = 'rgba(255, 232, 185, 0.18)';
+      ctx.fillRect(wx + 10, wy + 8, 4, 2);
+    }
+    // Стадия 3: порода на грани раскола
+    if (dmg > 0.68) {
+      ctx.fillStyle = '#030508';
+      ctx.fillRect(wx + 16, wy + 4, 4, 2);
+      ctx.fillRect(wx + 14, wy + 6, 2, 4);
+      ctx.fillRect(wx + 6, wy + 16, 4, 2);
+      ctx.fillStyle = 'rgba(255, 210, 140, 0.25)';
+      ctx.fillRect(wx + 6, wy + 14, 4, 2);
+    }
+  }
 }
 
 // ============================================================================
@@ -1168,6 +2014,7 @@ export function renderOres(ctx, world, camLeft, camTop, camRight, camBottom) {
 
   const now = performance.now();
   const glowingQueue = [];
+  const rev = world.terrainRevision;
 
   for (let cy = minCy; cy <= maxCy; cy++) {
     for (let cx = minCx; cx <= maxCx; cx++) {
@@ -1178,75 +2025,179 @@ export function renderOres(ctx, world, camLeft, camTop, camRight, camBottom) {
           continue;
         }
 
-        const exposed = world.isNearAir(dep.x, dep.y, 2);
+        if (dep._exposedRev !== rev) {
+          dep._exposed = world.isNearAir(dep.x, dep.y, 2);
+          dep._exposedRev = rev;
+        }
+        const exposed = dep._exposed;
         drawOreDeposit(ctx, dep, exposed, now);
 
-        if (exposed && (dep.oreId === 'diamond' || dep.oreId === 'ruby' || dep.oreId === 'gold')) {
+        const shouldGlow =
+          dep.isCapsule ||
+          dep.isGeode ||
+          dep.inPocket ||
+          (exposed &&
+            (dep.oreId === 'corenite' ||
+              dep.oreId === 'diamond' ||
+              dep.oreId === 'ruby' ||
+              dep.oreId === 'gold'));
+        if (shouldGlow) {
           glowingQueue.push(dep);
         }
       }
     }
   }
 
-  // Мягкое рассеянное цветное свечение самоцветов и золота на скале
+  // Мягкое рассеянное цветное свечение самоцветов, жеод, ядронита и капсул на скале (на кэшированных спрайтах)
   if (glowingQueue.length > 0) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (const dep of glowingQueue) {
-      const pulse = 0.8 + 0.2 * Math.sin(now * 0.005 + dep.seed * 25);
-      const radius = dep.oreId === 'diamond' ? 76 : dep.oreId === 'ruby' ? 68 : 52;
-      const rgba0 =
-        dep.oreId === 'diamond'
-          ? `rgba(56, 189, 248, ${(0.3 * pulse).toFixed(3)})`
-          : dep.oreId === 'ruby'
-          ? `rgba(244, 63, 94, ${(0.3 * pulse).toFixed(3)})`
-          : `rgba(250, 204, 21, ${(0.2 * pulse).toFixed(3)})`;
-      const rgbaMid =
-        dep.oreId === 'diamond'
-          ? `rgba(14, 165, 233, ${(0.1 * pulse).toFixed(3)})`
-          : dep.oreId === 'ruby'
-          ? `rgba(190, 18, 60, ${(0.1 * pulse).toFixed(3)})`
-          : `rgba(217, 119, 6, ${(0.07 * pulse).toFixed(3)})`;
+      const pulse = 0.8 + 0.2 * Math.sin(now * 0.0055 + dep.seed * 25);
+      let radius = dep.isCapsule
+        ? 78
+        : dep.oreId === 'corenite'
+        ? 88
+        : dep.oreId === 'diamond'
+        ? 76
+        : dep.oreId === 'ruby'
+        ? 68
+        : 52;
+      if (dep.isGeode) radius = Math.round(radius * 1.35);
 
-      const g = ctx.createRadialGradient(dep.x, dep.y, 4, dep.x, dep.y, radius);
-      g.addColorStop(0, rgba0);
-      g.addColorStop(0.5, rgbaMid);
-      g.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(dep.x, dep.y, radius, 0, Math.PI * 2);
-      ctx.fill();
+      let glowKey = 'ore_glow_gold';
+      let rgb0 = '250, 204, 21';
+      let rgbMid = '217, 119, 6';
+      let baseA = 0.22;
+      if (dep.isCapsule) {
+        glowKey = 'ore_glow_capsule';
+        rgb0 = '56, 232, 248';
+        rgbMid = '14, 165, 233';
+        baseA = 0.34;
+      } else if (dep.oreId === 'corenite') {
+        glowKey = 'ore_glow_corenite';
+        rgb0 = '255, 160, 45';
+        rgbMid = '234, 88, 12';
+        baseA = 0.38;
+      } else if (dep.oreId === 'diamond') {
+        glowKey = 'ore_glow_diamond';
+        rgb0 = '56, 189, 248';
+        rgbMid = '14, 165, 233';
+        baseA = 0.3;
+      } else if (dep.oreId === 'ruby') {
+        glowKey = 'ore_glow_ruby';
+        rgb0 = '244, 63, 94';
+        rgbMid = '190, 18, 60';
+        baseA = 0.3;
+      }
+      const spr = getRadialGlowSprite(glowKey, rgb0, 1, rgbMid, 0.35, 0.5, 0.05);
+      const alpha = (baseA + (dep.isGeode ? 0.1 : 0)) * pulse;
+      drawRadialGlow(ctx, spr, dep.x, dep.y, radius, alpha);
     }
     ctx.restore();
   }
 }
 
+function drawAncientCapsule(ctx, dep, now) {
+  const activeDrill = dep.lastHitTime && now - dep.lastHitTime < 140;
+  const jx = activeDrill ? Math.sin(now * 0.09 + dep.id) * 2.2 : 0;
+  const jy = activeDrill ? Math.cos(now * 0.11 + dep.id) * 1.8 : 0;
+  const pulse = 0.55 + 0.45 * Math.sin(now * 0.007 + dep.seed * 10);
+
+  ctx.save();
+  ctx.translate(Math.round(dep.x + jx), Math.round(dep.y + jy));
+  ctx.imageSmoothingEnabled = false;
+
+  // Тень под капсулой
+  ctx.fillStyle = 'rgba(4, 6, 12, 0.72)';
+  ctx.beginPath();
+  ctx.ellipse(0, 22, 26, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Металлический корпус древней капсулы (Hi-Bit пиксель-арт)
+  ctx.fillStyle = '#07090e';
+  ctx.fillRect(-18, -22, 36, 42);
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(-16, -20, 32, 38);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(-14, -18, 12, 34);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(6, -18, 10, 34);
+
+  // Золотые ободы и заклёпки
+  ctx.fillStyle = '#d97706';
+  ctx.fillRect(-16, -14, 32, 4);
+  ctx.fillRect(-16, 8, 32, 4);
+  ctx.fillStyle = '#fde68a';
+  ctx.fillRect(-14, -14, 10, 2);
+  ctx.fillRect(-14, 8, 10, 2);
+
+  // Пульсирующий энергетический иллюминатор в центре
+  ctx.fillStyle = '#0c4a6e';
+  ctx.fillRect(-8, -7, 16, 12);
+  ctx.fillStyle = pulse > 0.65 ? '#67e8f9' : '#0ea5e9';
+  ctx.fillRect(-6, -5, 12, 8);
+  ctx.fillStyle = '#ecfeff';
+  ctx.fillRect(-4, -3, 4, 4);
+
+  ctx.restore();
+
+  // Прогресс-бар вскрытия капсулы
+  if (dep.maxHp > 0 && dep.hp < dep.maxHp) {
+    const frac = Math.max(0, Math.min(1, 1 - dep.hp / dep.maxHp));
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    const barW = 46;
+    const barH = 7;
+    const bx = Math.round(dep.x - barW / 2);
+    const by = Math.round(dep.y + 28);
+    ctx.fillStyle = '#07090f';
+    ctx.fillRect(bx - 2, by - 2, barW + 4, barH + 4);
+    ctx.fillStyle = '#1b2232';
+    ctx.fillRect(bx, by, barW, barH);
+    const fillW = Math.max(2, Math.round(barW * frac));
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(bx, by, fillW, barH);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(bx, by, fillW, 2);
+    ctx.restore();
+  }
+}
+
 function drawOreDeposit(ctx, dep, exposed, now) {
+  if (dep.isCapsule) {
+    drawAncientCapsule(ctx, dep, now);
+    return;
+  }
+
   const ore = ORES[dep.oreId];
   const img = getSprite(`ore_${dep.oreId}`);
   if (!img) {
-    ctx.fillStyle = ore.color;
+    ctx.fillStyle = ore ? ore.color : '#fde047';
     ctx.fillRect(dep.x - 14, dep.y - 14, 28, 28);
     return;
   }
 
+  const activeDrill = dep.lastHitTime && now - dep.lastHitTime < 140;
+  const jitterX = activeDrill ? (Math.sin(now * 0.085 + dep.id) * 2.2) : 0;
+  const jitterY = activeDrill ? (Math.cos(now * 0.11 + dep.id) * 1.8) : 0;
+
   ctx.save();
-  ctx.translate(dep.x, dep.y);
+  ctx.translate(dep.x + jitterX, dep.y + jitterY);
   ctx.imageSmoothingEnabled = false;
 
-  // Мягкая каменная лунка-врезка (убирает эффект «наклеенного стикера», вписывает руду в камень!)
+  // Мягкая каменная лунка-врезка (кэшированный радиальный спрайт вместо createRadialGradient на каждой руде)
   const sockR = (dep.variant === 1 ? 36 : 30) * dep.scale;
-  const sock = ctx.createRadialGradient(0, 2, sockR * 0.25, 0, 2, sockR);
-  sock.addColorStop(0, 'rgba(4, 6, 11, 0.72)');
-  sock.addColorStop(0.65, 'rgba(6, 9, 15, 0.36)');
-  sock.addColorStop(1, 'rgba(6, 9, 15, 0)');
-  ctx.fillStyle = sock;
-  ctx.beginPath();
-  ctx.ellipse(0, 2, sockR, sockR * 0.78, dep.angle * 0.5, 0, Math.PI * 2);
-  ctx.fill();
+  const sockSpr = getRadialGlowSprite('ore_socket_dark', '4, 6, 11', 0.72, '6, 9, 15', 0.36, 0.65, 0.25);
+  ctx.save();
+  ctx.translate(0, 2);
+  ctx.rotate(dep.angle * 0.5);
+  ctx.drawImage(sockSpr, -sockR, -sockR * 0.78, sockR * 2, sockR * 1.56);
+  ctx.restore();
 
-  // Затемнённые руды органично сидят в тёмной породе, оставаясь различимыми до попадания луча 3D-фары
-  ctx.globalAlpha = exposed ? 0.92 : 0.74;
+  // Рисуем руды полностью непрозрачными (globalAlpha = 1), чтобы порода и 3D-свет под ними не просвечивали!
+  // Естественное затемнение вне луча фары обеспечивает пасс подземного сумрака.
+  ctx.globalAlpha = 1;
 
   // Все 3 варианта каждой руды собраны из ОДНОГО Hi-Bit спрайта — 100% единый стиль, разные живые силуэты!
   if (dep.variant === 1) {
@@ -1295,6 +2246,18 @@ function drawOreDeposit(ctx, dep, exposed, now) {
     ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
   }
 
+  // Золотой ободок-бейдж для гигантской жеоды (даёт сразу 3–4 руды!)
+  if (dep.isGeode) {
+    ctx.save();
+    const gPulse = 0.72 + 0.28 * Math.sin(now * 0.008 + dep.seed * 15);
+    ctx.strokeStyle = `rgba(253, 224, 71, ${(0.58 * gPulse).toFixed(2)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 34, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Тонкий пиксельный блик на открытых рудах (и лёгкий графитовый отблеск на угле для читаемости!)
   if (exposed) {
     const blink = Math.sin(now * 0.007 + dep.seed * 41);
@@ -1305,6 +2268,29 @@ function drawOreDeposit(ctx, dep, exposed, now) {
       ctx.fillRect(sx - 1, sy - 4, 2, 8);
       ctx.fillRect(sx - 4, sy - 1, 8, 2);
     }
+  }
+
+  // Индикатор прогресса высверливания жилы (появляется, как только бур начал её пилить)
+  if (dep.maxHp > 0 && dep.hp < dep.maxHp) {
+    const frac = Math.max(0, Math.min(1, 1 - dep.hp / dep.maxHp));
+    ctx.restore();
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    const barW = 42;
+    const barH = 7;
+    const bx = Math.round(dep.x - barW / 2);
+    const by = Math.round(dep.y + 24);
+    ctx.fillStyle = '#07090f';
+    ctx.fillRect(bx - 2, by - 2, barW + 4, barH + 4);
+    ctx.fillStyle = '#1b2232';
+    ctx.fillRect(bx, by, barW, barH);
+    const fillW = Math.max(2, Math.round(barW * frac));
+    ctx.fillStyle = ore.glow || '#fde047';
+    ctx.fillRect(bx, by, fillW, barH);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(bx, by, fillW, 2);
+    ctx.restore();
+    return;
   }
 
   ctx.restore();
@@ -1324,8 +2310,9 @@ export function renderDrill(ctx, drill, lightPower = 0) {
     ctx.scale(1, -1);
   }
 
-  const vibX = drill.isDrilling ? Math.round(Math.sin(drill.bitSpin * 2.2) * 2) : 0;
-  const vibY = drill.isDrilling ? Math.round(Math.cos(drill.bitSpin * 3.1) * 1.5) : 0;
+  const spinIntensity = Math.min(1, (drill.bitSpinVel || 0) / 5.5);
+  const vibX = drill.isDrilling ? Math.round(Math.sin(now * 0.085) * 2) : 0;
+  const vibY = drill.isDrilling ? Math.round(Math.cos(now * 0.115) * 1.5) : 0;
 
   const img = getSprite('drill');
   const drawW = 196;
@@ -1335,20 +2322,22 @@ export function renderDrill(ctx, drill, lightPower = 0) {
 
   if (img) {
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(img, ox, oy, drawW, drawH);
+    const animFrame = drillAnimator.getAnimatedFrame(img, drill);
+    ctx.drawImage(animFrame || img, ox, oy, drawW, drawH);
 
-    // Анимированный блик вращения витков шнека (усиливается тёплым 3D-отблеском от включённой фары!)
-    if (drill.isDrilling || Math.abs(drill.bitSpin) > 0 || lightPower > 0.05) {
-      const phase = ((drill.bitSpin * 3) % 14 + 14) % 14;
-      const glintAlpha = 0.34 + lightPower * 0.28;
+    // Мягкий динамический отблеск от фары и скоростные полосы вращения на витках шнека (только когда бур реально крутится!)
+    if (spinIntensity > 0.06) {
+      const phase = ((drill.bitSpin || 0) % 1 + 1) % 1;
+      const glintAlpha = (0.18 + lightPower * 0.24) * spinIntensity;
       ctx.fillStyle = lightPower > 0.1
-        ? `rgba(255, 245, 214, ${glintAlpha.toFixed(3)})`
-        : 'rgba(226, 232, 240, 0.42)';
+        ? `rgba(255, 244, 210, ${glintAlpha.toFixed(3)})`
+        : `rgba(232, 236, 242, ${(0.26 * spinIntensity).toFixed(3)})`;
       for (let i = 0; i < 4; i++) {
-        const bx = ox + 124 + i * 15 + phase * 0.4;
-        const halfH = Math.max(3, 17 - i * 4);
+        const u = (i + phase) / 4;
+        const bx = ox + 132 + u * 54;
+        const halfH = Math.max(2, (1 - u * 0.78) * 16);
         if (bx < ox + drawW - 6) {
-          ctx.fillRect(Math.round(bx), Math.round(oy + 63 - halfH), 3, halfH * 2);
+          ctx.fillRect(Math.round(bx), Math.round(oy + 57 - halfH * 0.85), 2, Math.max(3, Math.round(halfH * 0.9)));
         }
       }
     }
@@ -1417,60 +2406,224 @@ export function renderDrill(ctx, drill, lightPower = 0) {
   }
 
   // Тёплое свечение из кабины пилота
-  const cabGrad = ctx.createRadialGradient(ox + 106, oy + 26, 2, ox + 106, oy + 26, 36);
-  cabGrad.addColorStop(0, 'rgba(255, 190, 90, 0.38)');
-  cabGrad.addColorStop(0.5, 'rgba(249, 115, 22, 0.14)');
-  cabGrad.addColorStop(1, 'rgba(249, 115, 22, 0)');
-  ctx.fillStyle = cabGrad;
-  ctx.beginPath();
-  ctx.arc(ox + 106, oy + 26, 36, 0, Math.PI * 2);
-  ctx.fill();
+  const cabSpr = getRadialGlowSprite('drill_cab', '255, 190, 90', 0.38, '249, 115, 22', 0.14, 0.5, 0.05);
+  drawRadialGlow(ctx, cabSpr, ox + 106, oy + 26, 36, 1);
 
   // Мигающий оранжевый маячок на крыше кабины
   const beaconPulse = 0.55 + 0.45 * Math.sin(now * 0.011);
-  const bx = ox + 103;
-  const by = oy + 8;
-  const bg = ctx.createRadialGradient(bx, by, 1, bx, by, 28);
-  bg.addColorStop(0, `rgba(255, 250, 200, ${(0.88 * beaconPulse).toFixed(3)})`);
-  bg.addColorStop(0.4, `rgba(251, 146, 60, ${(0.38 * beaconPulse).toFixed(3)})`);
-  bg.addColorStop(1, 'rgba(245, 158, 11, 0)');
-  ctx.fillStyle = bg;
-  ctx.beginPath();
-  ctx.arc(bx, by, 28, 0, Math.PI * 2);
-  ctx.fill();
+  const beaconSpr = getRadialGlowSprite('drill_beacon', '255, 250, 200', 0.88, '251, 146, 60', 0.38, 0.4, 0.04);
+  drawRadialGlow(ctx, beaconSpr, ox + 103, oy + 8, 28, beaconPulse);
 
-  // Раскалённая вспышка трения у острия шнека при бурении
+  // Раскалённая вспышка трения у острия шнека и жар выхлопа при бурении
+  if (drill.exhaustHeat > 0.05) {
+    const heat = drill.exhaustHeat;
+    const exhSpr = getRadialGlowSprite('drill_exhaust', '255, 185, 85', 0.52, '234, 88, 12', 0.22, 0.5, 0.06);
+    drawRadialGlow(ctx, exhSpr, ox + 43, oy + 2, 15, heat);
+    drawRadialGlow(ctx, exhSpr, ox + 56, oy + 2, 15, heat);
+  }
+
   if (drill.isDrilling) {
     const tipX = ox + drawW - 2;
-    const tipY = oy + 63;
-    const hotFlash = 0.8 + Math.random() * 0.25;
-    const hotGrad = ctx.createRadialGradient(tipX, tipY, 2, tipX, tipY, 64);
-    hotGrad.addColorStop(0, `rgba(255, 255, 230, ${(0.92 * hotFlash).toFixed(3)})`);
-    hotGrad.addColorStop(0.28, `rgba(251, 146, 60, ${(0.58 * hotFlash).toFixed(3)})`);
-    hotGrad.addColorStop(0.65, `rgba(234, 88, 12, ${(0.2 * hotFlash).toFixed(3)})`);
-    hotGrad.addColorStop(1, 'rgba(234, 88, 12, 0)');
-    ctx.fillStyle = hotGrad;
-    ctx.beginPath();
-    ctx.arc(tipX, tipY, 64, 0, Math.PI * 2);
-    ctx.fill();
+    const tipY = oy + 57;
+    const hotFlash = 0.8 + Math.random() * 0.2;
+    const tipSpr = getRadialGlowSprite('drill_tip', '255, 255, 230', 0.92, '251, 146, 60', 0.48, 0.34, 0.04);
+    drawRadialGlow(ctx, tipSpr, tipX, tipY, 64, hotFlash);
+  }
+
+  if (drill.turboActive) {
+    const tPulse = 0.75 + 0.25 * Math.sin(now * 0.018);
+    const turboSpr = getRadialGlowSprite('drill_turbo', '254, 240, 138', 0.36, '245, 158, 11', 0.22, 0.45, 0.12);
+    drawRadialGlow(ctx, turboSpr, 0, 0, 96, tPulse);
   }
 
   ctx.restore();
 }
 
+// Рендер активных предметов в мире: тикающие заряды Динамита C4 и летящие Дроны-доставщики
+export function renderWorldEntities(ctx, dynamites, drones, now = performance.now()) {
+  if ((!dynamites || dynamites.length === 0) && (!drones || drones.length === 0)) return;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  // 1. Заряды Динамита C4 (поддержка полёта по дуге в выбранную область + таймер взрыва)
+  for (const bomb of dynamites || []) {
+    const isFlying = bomb.flyTime > 0 && bomb.flyElapsed < bomb.flyTime;
+    const progress = isFlying ? 0 : 1 - Math.max(0, bomb.timer / bomb.fuse);
+    const blinkFreq = 6 + progress * 24;
+    const ledOn = Math.sin(now * 0.001 * blinkFreq * Math.PI * 2) > 0;
+    const tx = bomb.targetX ?? bomb.x;
+    const ty = bomb.targetY ?? bomb.y;
+
+    ctx.save();
+    // Контур радиуса взрыва вокруг целевой точки
+    ctx.strokeStyle = ledOn ? 'rgba(239, 68, 68, 0.78)' : 'rgba(251, 146, 60, 0.36)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.arc(tx, ty, bomb.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Тёплое предупреждающее свечение
+    const bg = ctx.createRadialGradient(tx, ty, 4, tx, ty, bomb.radius * 0.7);
+    bg.addColorStop(0, ledOn ? 'rgba(239, 68, 68, 0.34)' : 'rgba(251, 146, 60, 0.14)');
+    bg.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(tx, ty, bomb.radius * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Пиксельный блок Динамита C4 (с параболической дугой и вращением при броске)
+    const bx = Math.round(bomb.x);
+    const by = Math.round(bomb.y + (bomb.arcY || 0));
+    ctx.translate(bx, by);
+    if (isFlying) {
+      const flyT = bomb.flyElapsed / bomb.flyTime;
+      ctx.rotate(flyT * Math.PI * 2.5);
+    }
+    ctx.fillStyle = '#07090e';
+    ctx.fillRect(-12, -10, 24, 20);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(-10, -8, 20, 16);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(-8, -6, 4, 12);
+    ctx.fillRect(-2, -6, 4, 12);
+    ctx.fillRect(4, -6, 4, 12);
+    // Стальной хомут и таймер-диод
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-10, -2, 20, 5);
+    ctx.fillStyle = ledOn ? '#fef08a' : '#7f1d1d';
+    ctx.fillRect(-3, -1, 6, 3);
+    ctx.restore();
+  }
+
+  // 2. Летящие Дроны-доставщики руды
+  for (const d of drones || []) {
+    const dx = Math.round(d.x);
+    const dy = Math.round(d.y);
+    const propShift = ((now >> 5) & 1) ? 4 : -4;
+
+    ctx.save();
+    // Реактивные струи снизу
+    ctx.globalCompositeOperation = 'lighter';
+    const jet = ctx.createRadialGradient(dx, dy + 14, 2, dx, dy + 22, 28);
+    jet.addColorStop(0, 'rgba(103, 232, 249, 0.85)');
+    jet.addColorStop(0.5, 'rgba(14, 165, 233, 0.35)');
+    jet.addColorStop(1, 'rgba(14, 165, 233, 0)');
+    ctx.fillStyle = jet;
+    ctx.beginPath();
+    ctx.arc(dx, dy + 18, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Корпус промышленного дрона + контейнер с рудой снизу
+    ctx.fillStyle = '#07090e';
+    ctx.fillRect(dx - 18, dy - 10, 36, 14);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(dx - 16, dy - 8, 32, 10);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(dx - 12, dy - 6, 24, 4);
+    // Мигающий синий глаз-сенсор
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(dx - 4, dy - 4, 8, 4);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(dx - 2, dy - 4, 4, 2);
+    // Вращающиеся винты по бокам
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(dx - 22 + propShift, dy - 12, 12, 2);
+    ctx.fillRect(dx + 10 - propShift, dy - 12, 12, 2);
+    // Подвесной ящик с рудой
+    ctx.fillStyle = '#07090e';
+    ctx.fillRect(dx - 10, dy + 4, 20, 12);
+    ctx.fillStyle = '#d97706';
+    ctx.fillRect(dx - 8, dy + 6, 16, 8);
+    ctx.fillStyle = '#fde68a';
+    ctx.fillRect(dx - 6, dy + 7, 12, 2);
+  }
+
+  ctx.restore();
+}
+
+// Рендер прицела броска Динамита C4 по области
+export function renderDynamiteAim(ctx, drill, aimX, aimY, maxRange, blastRadius, now = performance.now()) {
+  const pulse = 0.55 + Math.sin(now * 0.008) * 0.2;
+
+  ctx.save();
+  // 1. Максимальная дальность броска вокруг бура
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.22)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath();
+  ctx.arc(drill.x, drill.y, maxRange, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 2. Дуга траектории броска
+  const midX = (drill.x + aimX) * 0.5;
+  const midY = (drill.y + aimY) * 0.5 - 32;
+  ctx.strokeStyle = 'rgba(251, 146, 60, 0.85)';
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([6, 6]);
+  ctx.beginPath();
+  ctx.moveTo(drill.x, drill.y);
+  ctx.quadraticCurveTo(midX, midY, aimX, aimY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 3. Зона поражения в целевой точке
+  const grad = ctx.createRadialGradient(aimX, aimY, 8, aimX, aimY, blastRadius);
+  grad.addColorStop(0, `rgba(239, 68, 68, ${(0.28 * pulse).toFixed(3)})`);
+  grad.addColorStop(0.75, `rgba(249, 115, 22, ${(0.18 * pulse).toFixed(3)})`);
+  grad.addColorStop(1, 'rgba(239, 68, 68, 0.04)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(aimX, aimY, blastRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = `rgba(248, 113, 113, ${(0.65 + pulse * 0.35).toFixed(3)})`;
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([10, 6]);
+  ctx.beginPath();
+  ctx.arc(aimX, aimY, blastRadius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 4. Пиксельный перекрестие в центре цели
+  const ax = Math.round(aimX);
+  const ay = Math.round(aimY);
+  ctx.fillStyle = '#07090e';
+  ctx.fillRect(ax - 13, ay - 2, 26, 4);
+  ctx.fillRect(ax - 2, ay - 13, 4, 26);
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(ax - 11, ay - 1, 22, 2);
+  ctx.fillRect(ax - 1, ay - 11, 2, 22);
+  ctx.restore();
+}
+
+let cachedVignetteGrad = null;
+let cachedVignetteW = 0;
+let cachedVignetteH = 0;
+
 export function renderUndergroundAtmosphere(ctx, w, h, drillY) {
   if (drillY <= 40) return;
   const depthFade = Math.min(1, (drillY - 40) / 260);
-  const vGrad = ctx.createRadialGradient(
-    w * 0.5,
-    h * 0.5,
-    Math.min(w, h) * 0.3,
-    w * 0.5,
-    h * 0.5,
-    Math.max(w, h) * 0.74
-  );
-  vGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  vGrad.addColorStop(1, `rgba(3, 5, 11, ${(0.38 * depthFade).toFixed(3)})`);
-  ctx.fillStyle = vGrad;
+  if (!cachedVignetteGrad || cachedVignetteW !== w || cachedVignetteH !== h) {
+    cachedVignetteW = w;
+    cachedVignetteH = h;
+    cachedVignetteGrad = ctx.createRadialGradient(
+      w * 0.5,
+      h * 0.5,
+      Math.min(w, h) * 0.3,
+      w * 0.5,
+      h * 0.5,
+      Math.max(w, h) * 0.74
+    );
+    cachedVignetteGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    cachedVignetteGrad.addColorStop(1, 'rgba(3, 5, 11, 0.38)');
+  }
+  ctx.save();
+  ctx.globalAlpha = depthFade;
+  ctx.fillStyle = cachedVignetteGrad;
   ctx.fillRect(0, 0, w, h);
+  ctx.restore();
 }
