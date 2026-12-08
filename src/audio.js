@@ -1,6 +1,8 @@
 class SoundEngine {
   constructor() {
     this.ctx = null;
+    this.masterNode = null;
+    this.noiseBuffer = null;
     this.muted = false;
     this.suspended = false;
     this.lastDrillTime = 0;
@@ -13,6 +15,28 @@ class SoundEngine {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
+        // Мастер-компрессор + лимитер защищают от клиппинга при наложении взрывов и бурения
+        const compressor = this.ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-14, this.ctx.currentTime);
+        compressor.knee.setValueAtTime(12, this.ctx.currentTime);
+        compressor.ratio.setValueAtTime(6, this.ctx.currentTime);
+        compressor.attack.setValueAtTime(0.003, this.ctx.currentTime);
+        compressor.release.setValueAtTime(0.15, this.ctx.currentTime);
+
+        const masterGain = this.ctx.createGain();
+        masterGain.gain.setValueAtTime(0.92, this.ctx.currentTime);
+        compressor.connect(masterGain);
+        masterGain.connect(this.ctx.destination);
+        this.masterNode = compressor;
+
+        // Общий буфер белого шума (0.5 сек) для хруста породы и взрывов
+        const len = Math.floor(this.ctx.sampleRate * 0.5);
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        this.noiseBuffer = buf;
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
@@ -60,7 +84,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
 
     osc.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.masterNode || this.ctx.destination);
 
     // Освобождаем узлы графа Web Audio сразу после проигрывания (защита от утечек в мобильных WebView)
     osc.onended = () => {
@@ -70,6 +94,45 @@ class SoundEngine {
 
     osc.start(start);
     osc.stop(start + duration);
+  }
+
+  playNoise({ duration = 0.08, filterFreq = 800, endFilterFreq = 200, filterType = 'lowpass', volume = 0.08, delay = 0 } = {}) {
+    if (this.muted || this.suspended) return;
+    this.init();
+    if (!this.ctx || !this.noiseBuffer) return;
+
+    const now = this.ctx.currentTime;
+    const start = now + Math.max(0, delay);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(filterFreq, start);
+    if (endFilterFreq !== null) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, endFilterFreq), start + duration);
+    }
+
+    const gain = this.ctx.createGain();
+    if (delay > 0) {
+      gain.gain.setValueAtTime(0.0001, now);
+    }
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterNode || this.ctx.destination);
+
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+
+    src.start(start);
+    src.stop(start + duration);
   }
 
   playDrillTick(hardness = 1) {
@@ -95,6 +158,13 @@ class SoundEngine {
       duration: 0.09,
       type: 'triangle',
       volume: 0.12,
+    });
+    this.playNoise({
+      duration: 0.055,
+      filterFreq: 950,
+      endFilterFreq: 320,
+      filterType: 'bandpass',
+      volume: 0.055,
     });
   }
 
@@ -136,6 +206,7 @@ class SoundEngine {
     this.playTone({ freq: 135, endFreq: 28, duration: 0.36, type: 'sawtooth', volume: 0.2 });
     this.playTone({ freq: 90, endFreq: 24, duration: 0.42, type: 'triangle', volume: 0.22 });
     this.playTone({ freq: 72, endFreq: 22, duration: 0.25, type: 'sawtooth', volume: 0.13, delay: 0.08 });
+    this.playNoise({ duration: 0.36, filterFreq: 850, endFilterFreq: 95, filterType: 'lowpass', volume: 0.18 });
   }
 
   playDroneLaunch() {

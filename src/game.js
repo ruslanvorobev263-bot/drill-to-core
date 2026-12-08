@@ -183,6 +183,7 @@ export class Game {
     this.hardRockWarnCooldown = 0;
     this.boulderWarnCooldown = 0;
     this.oreSparkCooldown = 0;
+    this.hitStopTimer = 0;
     this.teleportWarnCooldown = 0;
 
     this._bindUI();
@@ -274,8 +275,13 @@ export class Game {
     return this.drill.y > 0;
   }
 
+  triggerHitStop(duration = 0.05) {
+    this.hitStopTimer = Math.max(this.hitStopTimer, duration);
+  }
+
   _resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const maxDpr = this.input?.isMobileDevice ? 1.5 : 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.canvas.width = Math.floor(w * dpr);
@@ -2070,6 +2076,10 @@ export class Game {
     this._syncGameplayApi();
 
     this.effects.update(dt);
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+      return;
+    }
     if (this.fullCargoWarnCooldown > 0) this.fullCargoWarnCooldown -= dt;
     if (this.hardRockWarnCooldown > 0) this.hardRockWarnCooldown -= dt;
     if (this.boulderWarnCooldown > 0) this.boulderWarnCooldown -= dt;
@@ -2181,13 +2191,31 @@ export class Game {
       // Когда бурение закончилось — через короткую паузу осыпаем оставшиеся тонкие куски (1-2 блока)
       this._processPendingCrumble(dt);
 
-      // Твёрдая физика платформы лифта: нельзя пройти сквозь лифт ни вверх, ни вниз
+      // Твёрдая физика платформы лифта и пустого ствола:
+      // — нельзя пройти сквозь платформу лифта ни вверх, ни вниз
+      // — в пустом стволе выше лифта нельзя ездить вертикально, но можно переехать через открытую станцию
       if (!this.elevator.isMoving() && Math.abs(this.drill.x - this.spawnX) < ELEVATOR_HALF_W + 10) {
         const deckY = this.elevator.y;
         const onDeckY = deckY - DRILL_DECK_OFFSET;
         const underDeckY = deckY + 34 + this.drill.radius;
 
-        if (prevY <= onDeckY + 8) {
+        if (this.elevator.state === 'IDLE_BOTTOM' && prevY < onDeckY - 36) {
+          // Бур находится выше стоящего внизу лифта (например, заехал на верхнюю станцию):
+          // не телепортируем вниз, даём переехать поперёк станции, но запрещаем ездить по стволу вверх/вниз
+          let onStationBridge = false;
+          const maxElevLvl = Math.min(ELEVATOR_DEPTHS.length, this.save.levels.elevator || 1);
+          for (let i = 0; i < maxElevLvl; i++) {
+            const stOnDeckY = this.world.getStationBottomY(ELEVATOR_DEPTHS[i]) - DRILL_DECK_OFFSET;
+            if (Math.abs(prevY - stOnDeckY) <= 44) {
+              this.drill.y = Math.max(stOnDeckY - 40, Math.min(stOnDeckY, this.drill.y));
+              onStationBridge = true;
+              break;
+            }
+          }
+          if (!onStationBridge) {
+            this.drill.y = prevY;
+          }
+        } else if (prevY <= onDeckY + 8) {
           // Сверху от платформы — нельзя провалиться вниз сквозь лифт или улететь вверх в ствол мимо лифта
           if (this.drill.y > onDeckY) {
             this.drill.y = onDeckY;
@@ -2627,6 +2655,7 @@ export class Game {
         const broken = this.world.blastRadius(bomb.x, bomb.y, bomb.radius);
         audio.playExplosion();
         this.effects.addShake(9.5, 0.34);
+        this.triggerHitStop(0.06);
 
         let bouldersBroken = 0;
         const brokenCoords = [];
@@ -2778,6 +2807,8 @@ export class Game {
               this.save.stats.oresMined[dep.oreId] = (this.save.stats.oresMined[dep.oreId] || 0) + gained;
               if (dep.isGeode) {
                 this.save.stats.geodesMined = (this.save.stats.geodesMined || 0) + 1;
+                this.effects.addShake(5.5, 0.16);
+                this.triggerHitStop(0.04);
               }
               saveProgress(this.save);
               audio.playCollectOre(ore.value * (dep.isGeode ? 1.35 : 1));

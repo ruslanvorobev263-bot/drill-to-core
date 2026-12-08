@@ -78,20 +78,23 @@ export class Effects {
   constructor() {
     this.particles = [];
     this.texts = [];
+    this.trauma = 0;
+    this.shakeDecay = 2.6;
     this.shakeTime = 0;
-    this.shakeIntensity = 0;
+    this.shakeScale = 1;
   }
 
   addShake(intensity = 4, duration = 0.12) {
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
-    this.shakeTime = Math.max(this.shakeTime, duration);
+    const added = Math.min(1, Math.max(0.08, intensity / 10));
+    this.trauma = Math.min(1, Math.max(this.trauma, added) + added * 0.18);
+    const desiredDecay = 1 / Math.max(0.1, duration * 1.4);
+    this.shakeDecay = this.trauma > 0.65 ? Math.min(this.shakeDecay, desiredDecay) : desiredDecay;
   }
 
   _pushParticle(p) {
     if (this.particles.length >= MAX_PARTICLES) {
-      // При пиковой нагрузке (взрыв C4 + турбо-бурение) укорачиваем жизнь самой старой частице
-      this.particles[0] = this.particles[1];
-      this.particles.length = MAX_PARTICLES - 1;
+      // При пиковой нагрузке (взрыв C4 + турбо-бурение) удаляем самую старую частицу
+      this.particles.shift();
     }
     this.particles.push(p);
   }
@@ -349,9 +352,12 @@ export class Effects {
   }
 
   update(dt) {
-    if (this.shakeTime > 0) {
-      this.shakeTime = Math.max(0, this.shakeTime - dt);
-      if (this.shakeTime === 0) this.shakeIntensity = 0;
+    if (this.trauma > 0) {
+      this.trauma = Math.max(0, this.trauma - this.shakeDecay * dt);
+      this.shakeTime += dt * 32;
+      if (this.trauma === 0) {
+        this.shakeDecay = 2.6;
+      }
     }
 
     const dragSmoke = Math.pow(0.16, dt);
@@ -415,10 +421,12 @@ export class Effects {
   }
 
   getShakeOffset() {
-    if (this.shakeTime <= 0) return { x: 0, y: 0 };
+    if (this.trauma <= 0.001 || this.shakeScale <= 0) return { x: 0, y: 0 };
+    const shake = this.trauma * this.trauma * 11 * this.shakeScale;
+    const t = this.shakeTime;
     return {
-      x: (Math.random() - 0.5) * 2 * this.shakeIntensity,
-      y: (Math.random() - 0.5) * 2 * this.shakeIntensity,
+      x: (Math.sin(t * 1.7) * 0.65 + Math.sin(t * 2.9) * 0.35) * shake,
+      y: (Math.sin(t * 2.3) * 0.65 + Math.cos(t * 3.1) * 0.35) * shake,
     };
   }
 
