@@ -92,6 +92,7 @@ export function normalizeSave(parsed) {
     levels: {
       ...DEFAULT_SAVE.levels,
       ...(parsed.levels || {}),
+      width: Math.max(1, Math.min(4, Number(parsed.levels?.width) || 1)),
     },
     items: mergedItems,
     stats: mergedStats,

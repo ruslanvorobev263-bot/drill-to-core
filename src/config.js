@@ -242,7 +242,8 @@ export function getTunnelFuelDrain(lvl = 1) {
 }
 
 export function getDrillRadius(lvl = 1) {
-  return 34 + (lvl - 1) * 4;
+  const clamped = Math.max(1, Math.min(4, Math.round(lvl)));
+  return 34 + (clamped - 1) * CELL_SIZE;
 }
 
 // Расход топлива (ед/сек): дешёвая езда по готовым туннелям и сильный рост расхода при бурении породы сверх силы бура
@@ -309,13 +310,14 @@ export const UPGRADE_DEFS = [
     id: 'width',
     name: 'Ширина шнека',
     icon: '📐',
-    baseCost: 110,
-    costMult: 1.85,
-    maxLevel: 5,
+    baseCost: 240,
+    costMult: 2.7,
+    maxLevel: 4,
     describe: (lvl) => {
-      const r = getDrillRadius(lvl);
-      const pct = Math.round(((r - 34) / 34) * 100);
-      return `Радиус бурения: ${r} px${pct > 0 ? ` (+${pct}%)` : ''}`;
+      const blocks = 3 + (Math.max(1, Math.min(4, lvl)) - 1) * 2;
+      return lvl === 1
+        ? `Ширина бурения: ${blocks} блока`
+        : `Ширина бурения: ${blocks} блоков (+${lvl - 1} с каждой стороны)`;
     },
   },
   {
