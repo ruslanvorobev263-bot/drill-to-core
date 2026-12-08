@@ -164,7 +164,8 @@ export class Game {
     };
 
     const stats = this.getStats();
-    this.drill.radius = stats.drillRadius;
+    this.drill.radius = 34;
+    this.drill.miningRadius = stats.drillRadius;
     this.drill.turboActive = false;
     this.fuel = stats.maxFuel;
     this.currentFuelLoadMult = 1.0;
@@ -812,7 +813,8 @@ export class Game {
 
     const stats = this.getStats();
     this.fuel = stats.maxFuel;
-    this.drill.radius = stats.drillRadius;
+    this.drill.radius = 34;
+    this.drill.miningRadius = stats.drillRadius;
     this.drill.turboActive = false;
     this.drill.bitSpinVel = 0;
     this.drill.moveSpeedNorm = 0;
@@ -1493,7 +1495,7 @@ export class Game {
     this.save.levels[upgradeId] = lvl + 1;
     const newStats = this.getStats();
     this.fuel = newStats.maxFuel;
-    this.drill.radius = newStats.drillRadius;
+    this.drill.miningRadius = newStats.drillRadius;
 
     if (upgradeId === 'elevator') {
       this.save.selectedElevatorLevel = lvl + 1;
@@ -2108,7 +2110,7 @@ export class Game {
     }
 
     const baseStats = this.getStats();
-    this.drill.radius = baseStats.drillRadius;
+    this.drill.miningRadius = baseStats.drillRadius;
 
     // Учёт активного игрового времени (на паузе и в модалках таймер не тикает)
     this._ensureQuestState();
@@ -2403,9 +2405,12 @@ export class Game {
   _probeAxisStep(startX, startY, dx, dy, touchMap, drillPower = Infinity) {
     let resolvedX = startX + dx;
     let resolvedY = startY + dy;
-    const r = this.drill.radius;
-    const reach = r + CELL_SIZE * 0.42;
-    const reachSq = reach * reach;
+    const r = this.drill.radius; // Физический радиус корпуса (не меняется от ширины шнека)
+    const miningR = this.drill.miningRadius || r;
+    const bodyReach = r + CELL_SIZE * 0.42;
+    const bodyReachSq = bodyReach * bodyReach;
+    const mineReach = miningR + CELL_SIZE * 0.42;
+    const mineReachSq = mineReach * mineReach;
 
     const minCol = Math.floor((resolvedX - r) / CELL_SIZE);
     const maxCol = Math.floor((resolvedX + r) / CELL_SIZE);
@@ -2416,7 +2421,7 @@ export class Game {
     let brokenHere = 0;
     let boulderHit = false;
 
-    // 1. Сначала выталкиваем круг из непробиваемых бронестенок/фундамента
+    // 1. Сначала выталкиваем круг корпуса из непробиваемых бронестенок/фундамента
     for (let row = minRow; row <= maxRow; row++) {
       if (row < 0) continue;
       for (let col = minCol; col <= maxCol; col++) {
@@ -2444,11 +2449,16 @@ export class Game {
       }
     }
 
-    // 2. Проверяем микро-клетки породы вокруг скорректированной позиции
+    // 2. Проверяем микро-клетки породы вокруг скорректированной позиции:
+    // коллизия/замедление считается по корпусу (bodyReachSq), а разрушение — по ширине шнека (mineReachSq)
+    const mineMinCol = Math.floor((resolvedX - miningR) / CELL_SIZE);
+    const mineMaxCol = Math.floor((resolvedX + miningR) / CELL_SIZE);
+    const mineMinRow = Math.floor((resolvedY - miningR) / CELL_SIZE);
+    const mineMaxRow = Math.floor((resolvedY + miningR) / CELL_SIZE);
     const cols = this.world.cols;
-    for (let row = minRow; row <= maxRow; row++) {
+    for (let row = mineMinRow; row <= mineMaxRow; row++) {
       if (row < 0) continue;
-      for (let col = minCol; col <= maxCol; col++) {
+      for (let col = mineMinCol; col <= mineMaxCol; col++) {
         if (this.world.isBorder(col, row)) continue;
         const key = row * cols + col;
         const prevHit = touchMap ? touchMap.get(key) : undefined;
@@ -2459,7 +2469,8 @@ export class Game {
         const cy = (row + 0.5) * CELL_SIZE;
         const ddx = cx - resolvedX;
         const ddy = cy - resolvedY;
-        if (ddx * ddx + ddy * ddy <= reachSq) {
+        const dSq = ddx * ddx + ddy * ddy;
+        if (dSq <= bodyReachSq) {
           rockCount++;
           if (prevHit && prevHit.broken) {
             brokenHere++;
@@ -2473,6 +2484,8 @@ export class Game {
           } else if (stillSolid && touchMap && !prevHit) {
             touchMap.set(key, { col, row, cx, cy, broken: false, blockedBoulder: false });
           }
+        } else if (dSq <= mineReachSq && stillSolid && touchMap && !prevHit) {
+          touchMap.set(key, { col, row, cx, cy, broken: false, blockedBoulder: false });
         }
       }
     }
@@ -2707,6 +2720,7 @@ export class Game {
     const chunkPx = CHUNK_CELLS * CELL_SIZE;
     const cx = Math.floor(this.drill.x / chunkPx);
     const cy = Math.floor(this.drill.y / chunkPx);
+    const mineR = this.drill.miningRadius || this.drill.radius;
     const noseX = this.drill.x + Math.cos(this.drill.angle) * (this.drill.radius + 4);
     const noseY = this.drill.y + Math.sin(this.drill.angle) * (this.drill.radius + 4);
     const now = performance.now();
@@ -2723,7 +2737,7 @@ export class Game {
             Math.hypot(dep.x - this.drill.x, dep.y - this.drill.y),
             Math.hypot(dep.x - noseX, dep.y - noseY)
           );
-          if (dist <= this.drill.radius + dep.radius - 2) {
+          if (dist <= mineR + dep.radius - 2) {
             // Древняя капсула в пещере: не требует места в отсеке, даёт деньги + предмет!
             if (dep.isCapsule) {
               mining = true;
