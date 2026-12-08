@@ -104,6 +104,7 @@ export class Game {
     this.lighting.onToggle = (isOn) => audio.playLightToggle(isOn);
     this.input = new InputController(canvas, { isMobile: sdk.isMobile() });
     this.externalPaused = false;
+    this.orientationPaused = false;
 
     this.input.onAnyGesture = () => {
       if (this.externalPaused && !document.hidden && !sdk.adShowing) {
@@ -205,19 +206,22 @@ export class Game {
     }
   }
 
+  isPaused() {
+    return this.externalPaused || this.orientationPaused;
+  }
+
   _syncGameplayApi() {
-    if (this.state === 'PLAYING' && !this.externalPaused && !sdk.adShowing) {
+    if (this.state === 'PLAYING' && !this.isPaused() && !sdk.adShowing) {
       sdk.gameplayStart();
     } else {
       sdk.gameplayStop();
     }
   }
 
-  // Системная пауза от Яндекс SDK (game_api_pause), рекламы или сворачивания вкладки
-  setExternalPause(paused) {
-    this.externalPaused = Boolean(paused);
-    audio.setSuspended(this.externalPaused);
-    if (this.externalPaused) {
+  _applyPauseState() {
+    const paused = this.isPaused();
+    audio.setSuspended(paused);
+    if (paused) {
       this.dynamiteAimMode = false;
       this.input.reset();
       this.drill.isDrilling = false;
@@ -225,6 +229,20 @@ export class Game {
       saveProgress(this.save, true);
     }
     this._syncGameplayApi();
+  }
+
+  // Системная пауза от SDK (реклама, сворачивание вкладки, потеря фокуса)
+  setExternalPause(paused) {
+    this.externalPaused = Boolean(paused);
+    this._applyPauseState();
+  }
+
+  // Пауза при вертикальной (портретной) ориентации на мобильных устройствах
+  setOrientationPause(paused) {
+    const next = Boolean(paused);
+    if (this.orientationPaused === next) return;
+    this.orientationPaused = next;
+    this._applyPauseState();
   }
 
   _getZoom() {
@@ -2046,7 +2064,7 @@ export class Game {
   }
 
   update(dt) {
-    if (this.externalPaused) {
+    if (this.isPaused()) {
       return;
     }
     this._syncGameplayApi();

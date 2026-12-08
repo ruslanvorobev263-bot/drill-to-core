@@ -2454,9 +2454,114 @@ button:disabled {
     display: none;
   }
 
+  .dynamite-aim-hint {
+    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 60px);
+    font-size: 11px;
+    padding: 5px 10px;
+  }
+
   .debug-toggle-btn {
     right: auto;
     left: max(134px, calc(env(safe-area-inset-left) + 120px));
     bottom: max(8px, env(safe-area-inset-bottom));
+  }
+}
+
+/* ===== Блокировка портретного режима на мобильных устройствах ===== */
+.rotate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(6, 9, 15, 0.96);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.rotate-card {
+  width: min(360px, 92vw);
+  background: var(--steel-mid);
+  border: 3px solid var(--outline);
+  box-shadow:
+    inset 3px 3px 0 var(--steel-hi),
+    inset -3px -3px 0 var(--steel-lo),
+    0 12px 36px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
+}
+
+.rotate-inner {
+  padding: 24px 20px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.rotate-inner h2 {
+  font-size: 22px;
+  letter-spacing: 1px;
+  color: var(--amber);
+  text-shadow: 2px 2px 0 #07090d;
+}
+
+.rotate-desc {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.rotate-hint {
+  margin-top: 2px;
+  padding: 6px 14px;
+  background: #101726;
+  border: 2px solid var(--outline);
+  box-shadow:
+    inset 2px 2px 0 #263552,
+    inset -2px -2px 0 #070a10;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fde68a;
+  text-shadow: 2px 2px 0 #07090d;
+}
+
+.rotate-phone-anim {
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--steel-dark);
+  border: 2px solid var(--outline);
+  box-shadow:
+    inset 2px 2px 0 #2e374a,
+    inset -2px -2px 0 #080a0f;
+}
+
+.rotate-phone-svg {
+  width: 48px;
+  height: 48px;
+  animation: rotatePhoneStep 2.2s ease-in-out infinite;
+}
+
+@keyframes rotatePhoneStep {
+  0%, 18% {
+    transform: rotate(0deg);
+  }
+  48%, 72% {
+    transform: rotate(-90deg);
+  }
+  92%, 100% {
+    transform: rotate(0deg);
+  }
+}
+
+/* Мгновенная CSS-блокировка портрета на тач-экранах ещё до загрузки JS */
+@media (hover: none) and (pointer: coarse) and (orientation: portrait) {
+  #rotate-overlay {
+    display: flex !important;
   }
 }
