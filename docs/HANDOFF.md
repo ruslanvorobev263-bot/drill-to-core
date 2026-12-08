@@ -39,3 +39,35 @@ python -m http.server 8080
   - `src/game.js`: добавлен микро `hit-stop` при взрывах C4 (60 мс) и расколе геодов (40 мс), а на мобильных `dpr` ограничен `1.5`.
 - **Физика ствола лифта и станций (`src/game.js`)**: убран телепорт вниз к лифту при заезде в верхние станции; разрешён переезд поперёк открытых станций, но езда вверх/вниз по пустому стволу без лифта по-прежнему заблокирована.
 - **Правила в `GEMINI.md`**: добавлен пункт о предварительном предупреждении пользователя перед сложными задачами для переключения на более сильную модель.
+
+## Скиллы агента (для настройки на новом ПК / ноутбуке)
+> На новом устройстве после `.\sync.cmd pull` просто напиши агенту в чате: **«Установи скиллы по инструкции из HANDOFF.md»** (или выполни команды ниже).
+
+Целевая папка глобальных скиллов Antigravity: `~/.gemini/config/skills/` (`$env:USERPROFILE\.gemini\config\skills`).
+
+1. **Игровые скиллы** (13 шт.) из `https://github.com/gamedev-skills/awesome-gamedev-agent-skills`:
+   - `disciplines/`: `audio-design`, `camera-systems`, `create-game-assets`, `game-feel`, `game-ui-ux`, `input-systems`, `level-design`, `performance-optimization`, `physics-tuning`, `procedural-gen`, `save-systems`
+   - `genres/`: `survival-crafting`
+   - `workflows/`: `prototype-fast`
+2. **Дополнительные веб/JS/отладочные скиллы** (6 шт.) из `https://github.com/sickn33/agentic-awesome-skills` (папка `skills/`):
+   - `frontend-design`, `web-design-guidelines`, `javascript-pro`, `debugging-strategies`, `brainstorming`, `concise-planning`
+
+Быстрая установка на Windows (PowerShell):
+```powershell
+$dst = "$env:USERPROFILE\.gemini\config\skills"
+New-Item -ItemType Directory -Force -Path $dst | Out-Null
+
+$gdRepo = "$env:USERPROFILE\.gemini\config\_awesome_gamedev_skills_repo"
+if (!(Test-Path $gdRepo)) { git clone --depth 1 https://github.com/gamedev-skills/awesome-gamedev-agent-skills.git $gdRepo }
+foreach ($rel in @("disciplines\audio-design","disciplines\camera-systems","disciplines\create-game-assets","disciplines\game-feel","disciplines\game-ui-ux","disciplines\input-systems","disciplines\level-design","disciplines\performance-optimization","disciplines\physics-tuning","disciplines\procedural-gen","disciplines\save-systems","genres\survival-crafting","workflows\prototype-fast")) {
+  Copy-Item -Path (Join-Path "$gdRepo\skills" $rel) -Destination (Join-Path $dst (Split-Path $rel -Leaf)) -Recurse -Force
+}
+
+$webRepo = "$env:TEMP\_aas_tmp"
+git clone --depth 1 --filter=blob:none --sparse https://github.com/sickn33/agentic-awesome-skills.git $webRepo
+git -C $webRepo sparse-checkout set skills/frontend-design skills/web-design-guidelines skills/javascript-pro skills/debugging-strategies skills/brainstorming skills/concise-planning
+foreach ($s in @("frontend-design","web-design-guidelines","javascript-pro","debugging-strategies","brainstorming","concise-planning")) {
+  Copy-Item -Path "$webRepo\skills\$s" -Destination (Join-Path $dst $s) -Recurse -Force
+}
+Remove-Item $webRepo -Recurse -Force
+```
