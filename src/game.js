@@ -849,19 +849,35 @@ export class Game {
     }
     if (!this.save.stats.oresMined) this.save.stats.oresMined = {};
     if (!this.save.quests) {
-      this.save.quests = { tierIndex: 0, claimed: {}, notified: {} };
+      this.save.quests = { tierIndex: 0, claimed: {}, notified: {}, baseline: null };
     }
     if (!this.save.quests.claimed) this.save.quests.claimed = {};
     if (!this.save.quests.notified) this.save.quests.notified = {};
+    if (!this.save.quests.baseline) {
+      this.save.quests.baseline = { oresMined: {}, special: 0, geodes: 0, dynamitesUsed: 0 };
+    }
     const maxIdx = QUEST_TIERS.length - 1;
     if (this.save.quests.tierIndex > maxIdx) this.save.quests.tierIndex = maxIdx;
     return this.save.quests;
   }
 
+  _snapshotQuestBaseline() {
+    const s = this.save.stats || {};
+    return {
+      oresMined: { ...(s.oresMined || {}) },
+      special: (s.geodesMined || 0) + (s.capsulesOpened || 0),
+      geodes: s.geodesMined || 0,
+      dynamitesUsed: s.dynamitesUsed || 0,
+    };
+  }
+
   _getQuestProgress(q) {
-    this._ensureQuestState();
+    const qState = this._ensureQuestState();
     const s = this.save.stats;
-    if (q.type === 'ore') return s.oresMined[q.oreId] || 0;
+    const base = qState.baseline || {};
+    if (q.type === 'ore') {
+      return Math.max(0, (s.oresMined[q.oreId] || 0) - (base.oresMined?.[q.oreId] || 0));
+    }
     if (q.type === 'upgrades') {
       let total = 0;
       for (const def of UPGRADE_DEFS) {
@@ -871,9 +887,15 @@ export class Game {
     }
     if (q.type === 'depth') return this.save.maxDepth || 0;
     if (q.type === 'level') return this.save.levels[q.upgradeId] || 1;
-    if (q.type === 'special') return (s.geodesMined || 0) + (s.capsulesOpened || 0);
-    if (q.type === 'geodes') return s.geodesMined || 0;
-    if (q.type === 'dynamite_used') return s.dynamitesUsed || 0;
+    if (q.type === 'special') {
+      return Math.max(0, (s.geodesMined || 0) + (s.capsulesOpened || 0) - (base.special || 0));
+    }
+    if (q.type === 'geodes') {
+      return Math.max(0, (s.geodesMined || 0) - (base.geodes || 0));
+    }
+    if (q.type === 'dynamite_used') {
+      return Math.max(0, (s.dynamitesUsed || 0) - (base.dynamitesUsed || 0));
+    }
     return 0;
   }
 
@@ -988,6 +1010,7 @@ export class Game {
     let advancedTier = false;
     if (allClaimed && qState.tierIndex < QUEST_TIERS.length - 1) {
       qState.tierIndex++;
+      qState.baseline = this._snapshotQuestBaseline();
       advancedTier = true;
     }
 
