@@ -319,7 +319,6 @@ export class Game {
       onboardingTip: document.getElementById('onboarding-tip'),
       onboardingArrow: document.getElementById('onboarding-arrow'),
       onboardingText: document.getElementById('onboarding-text'),
-      dynamiteAimHint: document.getElementById('dynamite-aim-hint'),
       itemHotbar: document.getElementById('item-hotbar'),
 
       elevatorPrompt: document.getElementById('elevator-prompt'),
@@ -1905,9 +1904,6 @@ export class Game {
       this.dynamiteAimMode = false;
     }
     this._setUiClass('hotbarHidden', this.ui.itemHotbar, 'hidden', !show);
-    if (this.ui.dynamiteAimHint) {
-      this._setUiClass('aimHintHidden', this.ui.dynamiteAimHint, 'hidden', !(show && this.dynamiteAimMode));
-    }
     if (!show) return;
 
     const usableTp = this._getUsableTeleportForDepth(depthMeters);

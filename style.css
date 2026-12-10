@@ -1706,27 +1706,6 @@ button:disabled {
     0 3px 0 rgba(4, 6, 10, 0.9);
 }
 
-.dynamite-aim-hint {
-  position: absolute;
-  top: 66px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(69, 10, 10, 0.94);
-  border: 2px solid #ef4444;
-  box-shadow:
-    inset 2px 2px 0 #b91c1c,
-    inset -2px -2px 0 #1f0606,
-    0 4px 0 rgba(5, 7, 12, 0.9);
-  padding: 6px 14px;
-  font-size: 13px;
-  font-weight: 700;
-  color: #fef08a;
-  text-shadow: 2px 2px 0 #07090d;
-  pointer-events: none;
-  z-index: 18;
-  white-space: nowrap;
-}
-
 .upgrade-buy-btn.is-locked {
   background: #1e2433;
   color: #fbbf24;
@@ -2184,13 +2163,98 @@ button:disabled {
 
 /* Адаптив под мобильный альбом (малая высота экрана) */
 @media (max-height: 500px) {
+  .modal-overlay {
+    padding: 8px;
+  }
+
   .modal-card {
-    max-height: 94vh;
+    max-width: min(94vw, 760px);
+    max-height: 95vh;
   }
 
   .modal-inner {
-    padding: 10px 14px 12px;
+    padding: 8px 12px 10px;
+    gap: 7px;
+  }
+
+  .modal-header h2 {
+    font-size: 17px;
+  }
+
+  .modal-subtitle {
+    font-size: 11px;
+  }
+
+  .welcome-card {
+    max-width: min(94vw, 740px);
+  }
+
+  .welcome-header {
+    padding-bottom: 5px;
+  }
+
+  .welcome-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .welcome-step {
+    padding: 6px 8px;
     gap: 8px;
+  }
+
+  .welcome-icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .welcome-text strong {
+    font-size: 13px;
+  }
+
+  .welcome-text span {
+    font-size: 11px;
+    line-height: 1.25;
+  }
+
+  .cargo-sell-box {
+    padding: 7px 10px;
+    gap: 8px;
+  }
+
+  .upgrades-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .upgrade-card {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+
+  .upgrade-name {
+    font-size: 13px;
+  }
+
+  .upgrade-desc {
+    font-size: 11px;
+    line-height: 1.25;
+  }
+
+  .upgrade-buy-btn {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+
+  .items-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .item-card {
+    padding: 6px 8px;
+    gap: 4px;
   }
 
   .victory-emblem {
@@ -2452,12 +2516,6 @@ button:disabled {
 
   .key-hint {
     display: none;
-  }
-
-  .dynamite-aim-hint {
-    bottom: calc(max(8px, env(safe-area-inset-bottom)) + 60px);
-    font-size: 11px;
-    padding: 5px 10px;
   }
 
   .debug-toggle-btn {

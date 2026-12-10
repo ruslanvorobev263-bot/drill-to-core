@@ -208,9 +208,9 @@ export function getOreWeightAtRow(ore, mr) {
   return ore.peakWeight * Math.pow(norm, 1.8);
 }
 
-// Глубины станций шахтного лифта по уровню прокачки троса (в метрах)
-export const ELEVATOR_DEPTHS = [3, 22, 46, 74, 106, 140, 174];
-export const ELEVATOR_COSTS = [160, 520, 1450, 3600, 8500, 18500];
+// Глубины станций шахтного лифта по уровню прокачки троса (0 / 50 / 100 / 150 м — 3 улучшения)
+export const ELEVATOR_DEPTHS = [3, 50, 100, 150];
+export const ELEVATOR_COSTS = [420, 1850, 6200];
 
 export function getElevatorDepthMeters(level = 1) {
   const idx = Math.max(0, Math.min(ELEVATOR_DEPTHS.length - 1, level - 1));
@@ -218,27 +218,27 @@ export function getElevatorDepthMeters(level = 1) {
 }
 
 export function getDrillPower(lvl = 1) {
-  return Number((1.3 * Math.pow(1.255, lvl - 1)).toFixed(1));
+  return Number((1.25 * Math.pow(1.21, lvl - 1)).toFixed(1));
 }
 
 export function getMaxFuel(lvl = 1) {
-  return Math.round(60 + (lvl - 1) * 32 + Math.pow(lvl - 1, 1.45) * 4);
+  return Math.round(48 + (lvl - 1) * 18 + Math.pow(lvl - 1, 1.25) * 2.5);
 }
 
 export function getMaxCargo(lvl = 1) {
-  return 8 + (lvl - 1) * 3;
+  return 7 + (lvl - 1) * 2 + Math.floor((lvl - 1) / 3);
 }
 
 export function getPriceMultiplier(lvl = 1) {
-  return Number((1 + (lvl - 1) * 0.15).toFixed(2));
+  return Number((1 + (lvl - 1) * 0.12).toFixed(2));
 }
 
 export function getTunnelSpeed(lvl = 1) {
-  return 295 + (lvl - 1) * 26;
+  return 275 + (lvl - 1) * 20;
 }
 
 export function getTunnelFuelDrain(lvl = 1) {
-  return Number(Math.max(0.24, 0.55 - (lvl - 1) * 0.034).toFixed(2));
+  return Number(Math.max(0.32, 0.72 - (lvl - 1) * 0.042).toFixed(2));
 }
 
 export function getDrillRadius(lvl = 1) {
@@ -247,8 +247,8 @@ export function getDrillRadius(lvl = 1) {
 }
 
 // Расход топлива (ед/сек): дешёвая езда по готовым туннелям и сильный рост расхода при бурении породы сверх силы бура
-export const FUEL_TUNNEL_DRAIN = 0.55;
-export const FUEL_DRILL_BASE_DRAIN = 3.6;
+export const FUEL_TUNNEL_DRAIN = 0.72;
+export const FUEL_DRILL_BASE_DRAIN = 4.4;
 
 export function getDrillFuelLoadMultiplier(hardness, drillPower) {
   const loadRatio = hardness / Math.max(0.1, drillPower);
@@ -264,8 +264,8 @@ export const UPGRADE_DEFS = [
     id: 'drill',
     name: 'Бур',
     icon: '🔩',
-    baseCost: 55,
-    costMult: 1.56,
+    baseCost: 75,
+    costMult: 1.66,
     maxLevel: 15,
     describe: (lvl) => `Мощность бурения: ${getDrillPower(lvl).toFixed(1)}`,
   },
@@ -273,8 +273,8 @@ export const UPGRADE_DEFS = [
     id: 'fuel',
     name: 'Бак топлива',
     icon: '⛽',
-    baseCost: 45,
-    costMult: 1.52,
+    baseCost: 60,
+    costMult: 1.58,
     maxLevel: 15,
     describe: (lvl) => `Ёмкость бака: ${getMaxFuel(lvl)} ед.`,
   },
@@ -282,8 +282,8 @@ export const UPGRADE_DEFS = [
     id: 'cargo',
     name: 'Грузовой отсек',
     icon: '📦',
-    baseCost: 50,
-    costMult: 1.54,
+    baseCost: 70,
+    costMult: 1.64,
     maxLevel: 15,
     describe: (lvl) => `Вместимость: ${getMaxCargo(lvl)} руд`,
   },
@@ -291,17 +291,17 @@ export const UPGRADE_DEFS = [
     id: 'price',
     name: 'Обогащение руды',
     icon: '💎',
-    baseCost: 85,
-    costMult: 1.62,
+    baseCost: 115,
+    costMult: 1.72,
     maxLevel: 12,
-    describe: (lvl) => `Цена продажи: +${(lvl - 1) * 15}%`,
+    describe: (lvl) => `Цена продажи: +${(lvl - 1) * 12}%`,
   },
   {
     id: 'engine',
     name: 'Двигатель и гусеницы',
     icon: '⚙️',
-    baseCost: 65,
-    costMult: 1.54,
+    baseCost: 85,
+    costMult: 1.62,
     maxLevel: 10,
     describe: (lvl) =>
       `Скорость в туннелях: ${getTunnelSpeed(lvl)} • Расход: ${getTunnelFuelDrain(lvl)}/с`,
@@ -310,8 +310,8 @@ export const UPGRADE_DEFS = [
     id: 'width',
     name: 'Ширина шнека',
     icon: '📐',
-    baseCost: 240,
-    costMult: 2.7,
+    baseCost: 320,
+    costMult: 2.85,
     maxLevel: 4,
     describe: (lvl) => {
       const blocks = 3 + (Math.max(1, Math.min(4, lvl)) - 1) * 2;
@@ -490,7 +490,7 @@ export const QUEST_TIERS = [
       {
         id: 't2_elev',
         title: 'Глубокий ствол',
-        desc: 'Улучши Трос лифта до 2 ур. (22 м)',
+        desc: 'Улучши Трос лифта до 2 ур. (50 м)',
         type: 'level',
         upgradeId: 'elevator',
         target: 2,
