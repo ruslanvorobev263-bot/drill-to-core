@@ -547,7 +547,7 @@ button:disabled {
     0 2px 0 rgba(5, 7, 12, 0.9);
 }
 
-.ad-btn {
+.bonus-btn {
   background: var(--ad);
   color: #fff;
   text-shadow: 2px 2px 0 rgba(16, 6, 36, 0.75);
@@ -556,17 +556,17 @@ button:disabled {
     inset -2px -2px 0 var(--ad-lo),
     0 4px 0 rgba(5, 7, 12, 0.9);
 }
-.ad-btn:hover {
+.bonus-btn:hover {
   background: var(--ad-hover);
 }
-.ad-btn:active {
+.bonus-btn:active {
   box-shadow:
     inset 2px 2px 0 var(--ad-lo),
     inset -2px -2px 0 var(--ad-hi),
     0 2px 0 rgba(5, 7, 12, 0.9);
 }
 
-.ad-tag {
+.bonus-tag {
   font-size: 13px;
   color: #fde68a;
 }
@@ -997,7 +997,7 @@ button:disabled {
     0 2px 0 rgba(5, 7, 12, 0.9);
 }
 
-.big-ad-btn {
+.big-bonus-btn {
   padding: 10px 14px;
   font-weight: 700;
   font-size: 15px;
@@ -1214,7 +1214,7 @@ button:disabled {
     0 2px 0 rgba(5, 7, 12, 0.9);
 }
 
-.item-ad-btn {
+.item-bonus-btn {
   flex: 1;
   min-width: 112px;
   padding: 7px 10px;
@@ -1435,7 +1435,7 @@ button:disabled {
   }
 
   .item-buy-btn,
-  .item-ad-btn {
+  .item-bonus-btn {
     width: 100%;
   }
 
@@ -1670,7 +1670,7 @@ button:disabled {
 }
 
 /* Активная кнопка Турбо-бура (60 сек) */
-.ad-btn.turbo-active {
+.bonus-btn.turbo-active {
   background: var(--amber);
   color: #161006;
   text-shadow: 1px 1px 0 rgba(255, 240, 175, 0.5);
@@ -2466,7 +2466,7 @@ button:disabled {
     height: 14px;
   }
 
-  .ad-tag {
+  .bonus-tag {
     font-size: 10px;
   }
 

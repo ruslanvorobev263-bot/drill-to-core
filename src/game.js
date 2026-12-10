@@ -1138,14 +1138,14 @@ export class Game {
       this.ui.btnOofTeleportAd.disabled = rem > 0;
       this.ui.oofTeleportAdLabel.innerHTML =
         rem > 0
-          ? `${reqTier.name} <span class="ad-tag">[${formatCooldownMMSS(rem)}]</span>`
-          : `${reqTier.name} <span class="ad-tag">[Реклама]</span>`;
+          ? `${reqTier.name} <span class="bonus-tag">[${formatCooldownMMSS(rem)}]</span>`
+          : `${reqTier.name} <span class="bonus-tag">[Реклама]</span>`;
     }
 
     // Кнопки всех 4 тиров телепортов в магазине на базе
     if (this.ui.itemsGrid) {
-      this.ui.itemsGrid.querySelectorAll('.item-ad-btn[data-item-ad]').forEach((adBtn) => {
-        const itemId = adBtn.dataset.itemAd;
+      this.ui.itemsGrid.querySelectorAll('.item-bonus-btn[data-item-bonus]').forEach((adBtn) => {
+        const itemId = adBtn.dataset.itemBonus;
         const tpDef = ITEM_DEFS.find((item) => item.id === itemId);
         const tpCount = this.getItemCount(itemId);
         const isFull = tpDef ? tpCount >= tpDef.maxStack : false;
@@ -1153,8 +1153,8 @@ export class Game {
         adBtn.innerHTML = isFull
           ? 'МАКСИМУМ'
           : rem > 0
-          ? `<span>Реклама</span> <span class="ad-tag">[${formatCooldownMMSS(rem)}]</span>`
-          : `<span>+1</span> <span class="ad-tag">[Реклама]</span>`;
+          ? `<span>Реклама</span> <span class="bonus-tag">[${formatCooldownMMSS(rem)}]</span>`
+          : `<span>+1</span> <span class="bonus-tag">[Реклама]</span>`;
       });
     }
   }
@@ -1726,16 +1726,16 @@ export class Game {
         const canBuy = !isFull && this.save.money >= cost;
         const iconSvg = this._getItemIconSvg(def.id);
         const adButtonHtml = `<button
-          class="ad-btn item-ad-btn"
-          data-item-ad="${def.id}"
+          class="bonus-btn item-bonus-btn"
+          data-item-bonus="${def.id}"
           ${isFull || remAdSec > 0 ? 'disabled' : ''}
         >
           ${
             isFull
               ? 'МАКСИМУМ'
               : remAdSec > 0
-              ? `<span>Реклама</span> <span class="ad-tag">[${formatCooldownMMSS(remAdSec)}]</span>`
-              : `<span>+1</span> <span class="ad-tag">[Реклама]</span>`
+              ? `<span>Реклама</span> <span class="bonus-tag">[${formatCooldownMMSS(remAdSec)}]</span>`
+              : `<span>+1</span> <span class="bonus-tag">[Реклама]</span>`
           }
         </button>`;
         return `
@@ -1765,9 +1765,9 @@ export class Game {
         btn.addEventListener('click', () => this._buyItem(btn.dataset.item));
       });
 
-      this.ui.itemsGrid.querySelectorAll('.item-ad-btn').forEach((btn) => {
+      this.ui.itemsGrid.querySelectorAll('.item-bonus-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const itemId = btn.dataset.itemAd;
+          const itemId = btn.dataset.itemBonus;
           const itemDef = ITEM_DEFS.find((item) => item.id === itemId);
           if (!itemDef) return;
           if (this.getTeleportAdRemainingSec() > 0) return;
@@ -1971,7 +1971,7 @@ export class Game {
         }
       } else if (this._uiCache.turboLabelState !== 'IDLE_AD') {
         this._uiCache.turboLabelState = 'IDLE_AD';
-        this.ui.turboBtnLabel.innerHTML = `Турбо ×1.5 <span class="ad-tag">[Реклама]</span>`;
+        this.ui.turboBtnLabel.innerHTML = `Турбо ×1.5 <span class="bonus-tag">[Реклама]</span>`;
       }
     }
 
