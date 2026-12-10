@@ -2155,7 +2155,7 @@ export class Game {
     }
 
     // Обновляем тикающие заряды Динамита C4 и летящих Дронов-доставщиков
-    this._updateWorldEntities(dt);
+    this._updateWorldEntities(dt, stats);
 
     const dir = this.input.getDirection(this._getDrillScreenPos());
     const inputMag = Math.hypot(dir.x, dir.y);
@@ -2678,7 +2678,7 @@ export class Game {
     }
   }
 
-  _updateWorldEntities(dt) {
+  _updateWorldEntities(dt, stats = this.getStats()) {
     // 1. Летящие и тикающие заряды Динамита C4
     for (let i = this.dynamites.length - 1; i >= 0; i--) {
       const bomb = this.dynamites[i];
@@ -2733,12 +2733,46 @@ export class Game {
         }
         this.effects.spawnChips(bomb.x, bomb.y, '#f97316', 18);
         this.effects.spawnChips(bomb.x, bomb.y, '#fde047', 12);
-        this.effects.spawnFloatingText(
-          bomb.x,
-          bomb.y - 24,
-          bouldersBroken > 0 ? '💥 БАБАХ! Валун уничтожен!' : '💥 БАБАХ!',
-          '#fde047'
-        );
+
+        // Добыча руды и урон жеодам в радиусе взрыва
+        const chunkPx = CHUNK_CELLS * CELL_SIZE;
+        const minCx = Math.floor((bomb.x - bomb.radius - 40) / chunkPx);
+        const maxCx = Math.floor((bomb.x + bomb.radius + 40) / chunkPx);
+        const minCy = Math.floor((bomb.y - bomb.radius - 40) / chunkPx);
+        const maxCy = Math.floor((bomb.y + bomb.radius + 40) / chunkPx);
+        const blastNow = performance.now();
+        let oresBlasted = 0;
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            const list = this.world.getOresInChunk(cx, cy);
+            for (const dep of list) {
+              if (dep.collected || dep.isCapsule) continue;
+              const dist = Math.hypot(dep.x - bomb.x, dep.y - bomb.y);
+              if (dist > bomb.radius + (dep.radius || 0)) continue;
+              const ore = ORES[dep.oreId];
+              if (!ore) continue;
+              if (this.cargo.length >= stats.maxCargo) continue;
+              if (dep.isGeode) {
+                dep.hp -= Math.max((dep.maxHp || dep.hp) * 0.65, 8);
+                dep.lastHitTime = blastNow;
+                this.effects.spawnChips(dep.x, dep.y, ore.color, 10);
+                if (dep.hp <= 0) {
+                  oresBlasted += this._collectOreDeposit(dep, ore, stats);
+                }
+              } else {
+                oresBlasted += this._collectOreDeposit(dep, ore, stats);
+              }
+            }
+          }
+        }
+
+        const blastLabel =
+          bouldersBroken > 0
+            ? '💥 БАБАХ! Валун уничтожен!'
+            : oresBlasted > 0
+            ? `💥 БАБАХ! +${oresBlasted} руды!`
+            : '💥 БАБАХ!';
+        this.effects.spawnFloatingText(bomb.x, bomb.y - 24, blastLabel, '#fde047');
       }
     }
 
@@ -2754,6 +2788,37 @@ export class Game {
         this.drones.splice(i, 1);
       }
     }
+  }
+
+  _collectOreDeposit(dep, ore, stats) {
+    dep.hp = 0;
+    dep.collected = true;
+    const yieldAmt = dep.isGeode ? dep.yieldCount || 3 : 1;
+    const spaceLeft = stats.maxCargo - this.cargo.length;
+    const gained = Math.min(yieldAmt, spaceLeft);
+    for (let k = 0; k < gained; k++) {
+      this.cargo.push(dep.oreId);
+    }
+    this._ensureQuestState();
+    this.save.stats.oresMined[dep.oreId] = (this.save.stats.oresMined[dep.oreId] || 0) + gained;
+    if (dep.isGeode) {
+      this.save.stats.geodesMined = (this.save.stats.geodesMined || 0) + 1;
+      this.effects.addShake(5.5, 0.16);
+      this.triggerHitStop(0.04);
+    }
+    saveProgress(this.save);
+    audio.playCollectOre(ore.value * (dep.isGeode ? 1.35 : 1));
+    this.effects.spawnChips(dep.x, dep.y, ore.color, dep.isGeode ? 20 : 11);
+    this.effects.spawnSparks(dep.x, dep.y, this.drill.angle + Math.PI, dep.isGeode ? 9 : 5);
+    this.effects.spawnFloatingText(
+      dep.x,
+      dep.y - 16,
+      dep.isGeode
+        ? `✨ Жеода! ${ore.icon} +${gained} ${ore.name}`
+        : `${ore.icon} +${ore.name}`,
+      ore.glow
+    );
+    return gained;
   }
 
   // Высверливание рудных жил, гигантских жеод и древних капсул
@@ -2850,33 +2915,7 @@ export class Game {
             }
 
             if (dep.hp <= 0) {
-              dep.hp = 0;
-              dep.collected = true;
-              const yieldAmt = dep.isGeode ? dep.yieldCount || 3 : 1;
-              const spaceLeft = stats.maxCargo - this.cargo.length;
-              const gained = Math.min(yieldAmt, spaceLeft);
-              for (let k = 0; k < gained; k++) {
-                this.cargo.push(dep.oreId);
-              }
-              this._ensureQuestState();
-              this.save.stats.oresMined[dep.oreId] = (this.save.stats.oresMined[dep.oreId] || 0) + gained;
-              if (dep.isGeode) {
-                this.save.stats.geodesMined = (this.save.stats.geodesMined || 0) + 1;
-                this.effects.addShake(5.5, 0.16);
-                this.triggerHitStop(0.04);
-              }
-              saveProgress(this.save);
-              audio.playCollectOre(ore.value * (dep.isGeode ? 1.35 : 1));
-              this.effects.spawnChips(dep.x, dep.y, ore.color, dep.isGeode ? 20 : 11);
-              this.effects.spawnSparks(dep.x, dep.y, this.drill.angle + Math.PI, dep.isGeode ? 9 : 5);
-              this.effects.spawnFloatingText(
-                dep.x,
-                dep.y - 16,
-                dep.isGeode
-                  ? `✨ Жеода! ${ore.icon} +${gained} ${ore.name}`
-                  : `${ore.icon} +${ore.name}`,
-                ore.glow
-              );
+              this._collectOreDeposit(dep, ore, stats);
             }
           }
         }

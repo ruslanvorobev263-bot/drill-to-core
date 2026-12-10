@@ -372,7 +372,7 @@ export const ITEM_DEFS = [
     hotkey: '2',
     name: 'Динамит C4',
     shortName: 'Динамит',
-    description: 'Бросок по выбранной области: через 1.3 сек взрывает породу и валуны (руда цела!).',
+    description: 'Мощный взрыв по области: разрушает породу и валуны и сразу собирает руду в отсек!',
     baseCost: 140,
     maxStack: 8,
   },
@@ -418,7 +418,7 @@ export const CORE_REWARD_MONEY = 15000;
 export const EMERGENCY_EVAC_LOSS_RATIO = 0.7;
 export const TELEPORT_AD_COOLDOWN_MS = 90 * 1000; // 1.5 мин между бесплатными телепортами за рекламу
 export const DYNAMITE_THROW_RANGE = 320;
-export const DYNAMITE_BLAST_RADIUS = 148;
+export const DYNAMITE_BLAST_RADIUS = 215;
 export const TURBO_DURATION_SEC = 60;
 export const TURBO_POWER_MULT = 1.5;
 export const TURBO_SPEED_MULT = 1.5;
