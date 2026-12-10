@@ -374,7 +374,7 @@ export const ITEM_DEFS = [
     shortName: 'Динамит',
     description: 'Мощный взрыв по области: разрушает породу и валуны и сразу собирает руду в отсек!',
     baseCost: 140,
-    maxStack: 8,
+    maxStack: 5,
   },
   {
     id: 'canister',
@@ -383,7 +383,7 @@ export const ITEM_DEFS = [
     shortName: 'Канистра',
     description: 'Мгновенно доливает +50% текущего максимума топлива под землёй.',
     baseCost: 110,
-    maxStack: 8,
+    maxStack: 3,
   },
   {
     id: 'drone',
@@ -392,12 +392,20 @@ export const ITEM_DEFS = [
     shortName: 'Дрон',
     description: 'Увозит и сразу продаёт всю руду из отсека прямо из шахты.',
     baseCost: 260,
-    maxStack: 5,
+    maxStack: 2,
   },
 ];
 
-export function getItemCost(def) {
-  return def.baseCost;
+export function getItemCost(def, maxDepth = 0) {
+  const d = Math.max(0, Number(maxDepth) || 0);
+  if (def.isTeleport) {
+    // У телепортов цена уже растёт по тирам (50/100/150/200 м), добавляем мягкий коэффициент глубины
+    const mult = 1 + d / 250;
+    return Math.round((def.baseCost * mult) / 10) * 10;
+  }
+  // Расходники (канистра, динамит, дрон) заметно дорожают с глубиной, чтобы не абузить на поздней стадии
+  const mult = 1 + Math.pow(d / 38, 1.65);
+  return Math.round((def.baseCost * mult) / 10) * 10;
 }
 
 // Минимальный этап заданий (1..6), необходимый для покупки целевого уровня Троса лифта (2..7)
