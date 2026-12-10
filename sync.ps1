@@ -50,6 +50,31 @@ switch ($Action) {
 
         git commit -m $Message
         git push origin main
-        Write-Host "Все изменения успешно отправлены на GitHub." -ForegroundColor Green
+        Write-Host "Все изменения успешно отправлены на GitHub (main)." -ForegroundColor Green
+
+        # Автоматически обновляем VK-сборку в ветке gh-pages
+        Write-Host "Обновляем VK-сборку в ветке gh-pages..." -ForegroundColor Cyan
+        $tmp = Join-Path $env:TEMP "drill-gh-pages-sync"
+        if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+        git clone --no-local (Get-Location).Path $tmp | Out-Null
+        Push-Location $tmp
+        try {
+            git checkout --orphan gh-pages 2>$null | Out-Null
+            $html = Get-Content "index.html" -Raw -Encoding UTF8
+            $vkTag = "  <meta name=`"game-platform`" content=`"vk`" />`r`n  <script src=`"assets/sdk/vk-bridge.min.js`"></script>"
+            $html = $html -replace '\s*<script src="/sdk\.js"></script>', "`r`n$vkTag"
+            [System.IO.File]::WriteAllText((Join-Path $tmp "index.html"), $html, (New-Object System.Text.UTF8Encoding($false)))
+            New-Item -ItemType File -Path (Join-Path $tmp ".nojekyll") -Force | Out-Null
+            Remove-Item "docs", "sync.cmd", "sync.ps1", "GEMINI.md" -Recurse -Force -ErrorAction SilentlyContinue
+            $originUrl = git -C (Get-Location).Path remote get-url origin
+            git remote set-url origin "https://github.com/ruslanvorobev263-bot/drill-to-core.git"
+            git add -A
+            git commit -m "Deploy VK build from main" | Out-Null
+            git push -f origin gh-pages
+        } finally {
+            Pop-Location
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "VK-сборка на gh-pages обновлена (GitHub Pages подхватит за ~30 сек)." -ForegroundColor Green
     }
 }

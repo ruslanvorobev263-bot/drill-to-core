@@ -2402,7 +2402,7 @@ export class Game {
   }
 
   // Вспомогательное разрешение Circle-vs-AABB скольжения вдоль непробиваемых границ и сбор задетых клеток породы
-  _probeAxisStep(startX, startY, dx, dy, touchMap, drillPower = Infinity) {
+  _probeAxisStep(startX, startY, dx, dy, touchMap, drillPower = Infinity, dirX = null, dirY = null) {
     let resolvedX = startX + dx;
     let resolvedY = startY + dy;
     const r = this.drill.radius; // Физический радиус корпуса (не меняется от ширины шнека)
@@ -2410,7 +2410,21 @@ export class Game {
     const bodyReach = r + CELL_SIZE * 0.42;
     const bodyReachSq = bodyReach * bodyReach;
     const mineReach = miningR + CELL_SIZE * 0.42;
-    const mineReachSq = mineReach * mineReach;
+    const invBody = 1 / bodyReach;
+    const invMine = 1 / mineReach;
+
+    let ux = dirX;
+    let uy = dirY;
+    if (ux === null || uy === null) {
+      const stepLen = Math.hypot(dx, dy);
+      if (stepLen > 1e-6) {
+        ux = dx / stepLen;
+        uy = dy / stepLen;
+      } else {
+        ux = Math.cos(this.drill.angle);
+        uy = Math.sin(this.drill.angle);
+      }
+    }
 
     const minCol = Math.floor((resolvedX - r) / CELL_SIZE);
     const maxCol = Math.floor((resolvedX + r) / CELL_SIZE);
@@ -2484,8 +2498,14 @@ export class Game {
           } else if (stillSolid && touchMap && !prevHit) {
             touchMap.set(key, { col, row, cx, cy, broken: false, blockedBoulder: false });
           }
-        } else if (dSq <= mineReachSq && stillSolid && touchMap && !prevHit) {
-          touchMap.set(key, { col, row, cx, cy, broken: false, blockedBoulder: false });
+        } else if (miningR > r && stillSolid && touchMap && !prevHit) {
+          // Ширина шнека расширяет срез только поперёк движения, не удлиняя бур вперёд
+          const along = ddx * ux + ddy * uy;
+          const perp = -ddx * uy + ddy * ux;
+          const ellipSq = along * invBody * (along * invBody) + perp * invMine * (perp * invMine);
+          if (ellipSq <= 1) {
+            touchMap.set(key, { col, row, cx, cy, broken: false, blockedBoulder: false });
+          }
         }
       }
     }
@@ -2497,15 +2517,19 @@ export class Game {
     const touchMap = this._drillTouchMap;
     touchMap.clear();
 
+    const moveLen = Math.hypot(dx, dy);
+    const dirX = moveLen > 1e-6 ? dx / moveLen : Math.cos(this.drill.angle);
+    const dirY = moveLen > 1e-6 ? dy / moveLen : Math.sin(this.drill.angle);
+
     // Пробный сбор всех уникальных микро-клеток породы по X и Y
-    this._probeAxisStep(this.drill.x, this.drill.y, dx, 0, touchMap);
-    this._probeAxisStep(this.drill.x, this.drill.y, 0, dy, touchMap);
+    this._probeAxisStep(this.drill.x, this.drill.y, dx, 0, touchMap, Infinity, dirX, dirY);
+    this._probeAxisStep(this.drill.x, this.drill.y, 0, dy, touchMap, Infinity, dirX, dirY);
 
     if (touchMap.size === 0) {
-      const stepX = this._probeAxisStep(this.drill.x, this.drill.y, dx, 0, null);
+      const stepX = this._probeAxisStep(this.drill.x, this.drill.y, dx, 0, null, Infinity, dirX, dirY);
       this.drill.x = stepX.resolvedX;
       this.drill.y = stepX.resolvedY;
-      const stepY = this._probeAxisStep(this.drill.x, this.drill.y, 0, dy, null);
+      const stepY = this._probeAxisStep(this.drill.x, this.drill.y, 0, dy, null, Infinity, dirX, dirY);
       this.drill.x = stepY.resolvedX;
       this.drill.y = stepY.resolvedY;
       return { drilled: false, maxHardness: 0 };
@@ -2545,7 +2569,7 @@ export class Game {
     }
 
     // Продвигаем бур по осям X и Y (свободное скольжение вдоль стен и валунов по незаблокированной оси!)
-    const stepX = this._probeAxisStep(this.drill.x, this.drill.y, dx, 0, touchMap, stats.drillPower);
+    const stepX = this._probeAxisStep(this.drill.x, this.drill.y, dx, 0, touchMap, stats.drillPower, dirX, dirY);
     if (!stepX.boulderHit) {
       if (stepX.rockCount === 0 || stepX.brokenHere === stepX.rockCount) {
         this.drill.x = stepX.resolvedX;
@@ -2557,7 +2581,7 @@ export class Game {
       }
     }
 
-    const stepY = this._probeAxisStep(this.drill.x, this.drill.y, 0, dy, touchMap, stats.drillPower);
+    const stepY = this._probeAxisStep(this.drill.x, this.drill.y, 0, dy, touchMap, stats.drillPower, dirX, dirY);
     if (!stepY.boulderHit) {
       if (stepY.rockCount === 0 || stepY.brokenHere === stepY.rockCount) {
         this.drill.x = stepY.resolvedX;
