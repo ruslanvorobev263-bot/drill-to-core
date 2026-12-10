@@ -233,14 +233,6 @@ export function getPriceMultiplier(lvl = 1) {
   return Number((1 + (lvl - 1) * 0.12).toFixed(2));
 }
 
-export function getTunnelSpeed(lvl = 1) {
-  return 275 + (lvl - 1) * 20;
-}
-
-export function getTunnelFuelDrain(lvl = 1) {
-  return Number(Math.max(0.32, 0.72 - (lvl - 1) * 0.042).toFixed(2));
-}
-
 export function getDrillRadius(lvl = 1) {
   const clamped = Math.max(1, Math.min(4, Math.round(lvl)));
   return 34 + (clamped - 1) * CELL_SIZE;
@@ -295,16 +287,6 @@ export const UPGRADE_DEFS = [
     costMult: 1.72,
     maxLevel: 12,
     describe: (lvl) => `Цена продажи: +${(lvl - 1) * 12}%`,
-  },
-  {
-    id: 'engine',
-    name: 'Двигатель и гусеницы',
-    icon: '⚙️',
-    baseCost: 85,
-    costMult: 1.62,
-    maxLevel: 10,
-    describe: (lvl) =>
-      `Скорость в туннелях: ${getTunnelSpeed(lvl)} • Расход: ${getTunnelFuelDrain(lvl)}/с`,
   },
   {
     id: 'width',
@@ -646,13 +628,12 @@ export function getPlayerStats(levels) {
   const cargoLvl = levels.cargo || 1;
   const priceLvl = levels.price || 1;
   const elevLvl = levels.elevator || 1;
-  const engineLvl = levels.engine || 1;
   const widthLvl = levels.width || 1;
   return {
     drillPower: getDrillPower(drillLvl),
-    drillSpeed: 285 + (drillLvl - 1) * 14 + (engineLvl - 1) * 10,
-    tunnelSpeed: getTunnelSpeed(engineLvl),
-    tunnelFuelDrain: getTunnelFuelDrain(engineLvl),
+    drillSpeed: 285 + (drillLvl - 1) * 16,
+    tunnelSpeed: 315 + (drillLvl - 1) * 18,
+    tunnelFuelDrain: FUEL_TUNNEL_DRAIN,
     drillRadius: getDrillRadius(widthLvl),
     maxFuel: getMaxFuel(fuelLvl),
     maxCargo: getMaxCargo(cargoLvl),

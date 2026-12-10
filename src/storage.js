@@ -18,7 +18,6 @@ export const DEFAULT_SAVE = {
     cargo: 1,
     price: 1,
     elevator: 1,
-    engine: 1,
     width: 1,
   },
   items: {
