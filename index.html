@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Бур до ядра</title>
+  <meta name="game-platform" content="vk" />
+  <script src="assets/sdk/vk-bridge.min.js"></script>
+  <link rel="stylesheet" href="assets/fonts/tiny5.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Верхний HUD -->
+    <header id="hud-top">
+      <div class="hud-group">
+        <div class="stat-pill money" title="Монеты и ближайшая цель улучшения">
+          <div class="money-top-row">
+            <span class="coin-dot" aria-hidden="true"></span>
+            <span id="ui-money">0</span>
+          </div>
+          <div id="ui-upg-goal" class="upg-goal-row">
+            <span id="ui-upg-goal-label" class="upg-goal-label">🎯 Цель: 0%</span>
+            <div class="core-goal-track">
+              <div id="ui-upg-goal-fill" class="upg-goal-fill"></div>
+            </div>
+          </div>
+        </div>
+        <div class="stat-pill depth" title="Глубина и прогресс до Ядра (200 м)">
+          <div class="depth-top-row">
+            <span class="stat-label">ГЛУБИНА</span>
+            <span id="ui-depth">0 м</span>
+            <span class="stat-sub" id="ui-max-depth">(рекорд: 0 м)</span>
+          </div>
+          <div id="ui-core-goal" class="core-goal-row">
+            <span id="ui-core-goal-label" class="core-goal-label">ЯДРО 200 м • 0%</span>
+            <div class="core-goal-track">
+              <div id="ui-core-goal-fill" class="core-goal-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-bars">
+        <div class="bar-wrap" title="Топливо">
+          <div class="bar-label">
+            <span>ТОПЛИВО <span id="ui-fuel-load" class="fuel-load-tag hidden"></span></span>
+            <span id="ui-fuel-text">60 / 60</span>
+          </div>
+          <div class="bar-track">
+            <div id="ui-fuel-fill" class="bar-fill fuel"></div>
+          </div>
+        </div>
+
+        <div class="bar-wrap" title="Грузовой отсек">
+          <div class="bar-label">
+            <span>ГРУЗ</span>
+            <span id="ui-cargo-text">0 / 10</span>
+          </div>
+          <div class="bar-track">
+            <div id="ui-cargo-fill" class="bar-fill cargo"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button id="btn-mute" class="icon-btn" title="Звук" aria-label="Звук">
+          <svg class="px-svg icon-sound-on" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="2" y="6" width="3" height="4" fill="#cbd5e1" />
+            <rect x="5" y="4" width="2" height="8" fill="#e2e8f0" />
+            <rect x="7" y="2" width="2" height="12" fill="#f8fafc" />
+            <rect x="10" y="5" width="1" height="6" fill="#fbbf24" />
+            <rect x="12" y="4" width="1" height="8" fill="#f59e0b" />
+            <rect x="14" y="6" width="1" height="4" fill="#f59e0b" />
+          </svg>
+          <svg class="px-svg icon-sound-off" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="2" y="6" width="3" height="4" fill="#64748b" />
+            <rect x="5" y="4" width="2" height="8" fill="#64748b" />
+            <rect x="7" y="2" width="2" height="12" fill="#94a3b8" />
+            <rect x="10" y="5" width="2" height="2" fill="#ef4444" />
+            <rect x="12" y="7" width="2" height="2" fill="#ef4444" />
+            <rect x="14" y="5" width="1" height="2" fill="#ef4444" />
+            <rect x="10" y="9" width="2" height="2" fill="#ef4444" />
+            <rect x="14" y="9" width="1" height="2" fill="#ef4444" />
+          </svg>
+        </button>
+        <button id="btn-open-quests" class="action-btn quests-btn" title="Задания и награды (Q)">
+          <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="3" y="2" width="10" height="3" fill="#fde047" />
+            <rect x="4" y="5" width="8" height="4" fill="#f59e0b" />
+            <rect x="1" y="3" width="2" height="3" fill="#fbbf24" />
+            <rect x="13" y="3" width="2" height="3" fill="#fbbf24" />
+            <rect x="6" y="9" width="4" height="3" fill="#d97706" />
+            <rect x="4" y="12" width="8" height="2" fill="#92400e" />
+          </svg>
+          <span>Задания</span>
+          <span id="ui-quest-badge" class="quest-badge hidden">0</span>
+        </button>
+        <button id="btn-turbo-ad" class="action-btn bonus-btn hidden" title="Турбо-бур ×1.5 на 60 сек">
+          <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="8" y="1" width="4" height="3" fill="#fef08a" />
+            <rect x="6" y="4" width="4" height="3" fill="#fde047" />
+            <rect x="4" y="7" width="8" height="2" fill="#facc15" />
+            <rect x="6" y="9" width="4" height="3" fill="#f59e0b" />
+            <rect x="4" y="12" width="4" height="3" fill="#ea580c" />
+          </svg>
+          <span id="ui-turbo-btn-label">Турбо ×1.5 <span class="bonus-tag">[Реклама]</span></span>
+        </button>
+        <button id="btn-refuel-ad" class="action-btn bonus-btn hidden" title="Дозаправка за рекламу">
+          <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="4" y="2" width="6" height="2" fill="#fcd34d" />
+            <rect x="3" y="4" width="8" height="10" fill="#e9d5ff" />
+            <rect x="5" y="6" width="4" height="5" fill="#7c3aed" />
+            <rect x="11" y="5" width="2" height="5" fill="#c4b5fd" />
+            <rect x="12" y="9" width="2" height="2" fill="#fcd34d" />
+          </svg>
+          <span>Дозаправка <span class="bonus-tag">[Реклама]</span></span>
+        </button>
+        <button id="btn-return-base" class="action-btn base-btn hidden" title="Телепорт на базу (B)">
+          <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="6" y="1" width="4" height="2" fill="#e0f2fe" />
+            <rect x="4" y="3" width="8" height="2" fill="#38bdf8" />
+            <rect x="6" y="5" width="4" height="6" fill="#7dd3fc" />
+            <rect x="3" y="11" width="10" height="2" fill="#38bdf8" />
+            <rect x="2" y="13" width="12" height="2" fill="#0284c7" />
+          </svg>
+          <span id="ui-teleport-btn-label">Телепорт (1)</span>
+        </button>
+        <button id="btn-go-mine" class="action-btn mine-btn">
+          <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="6" y="2" width="4" height="6" fill="#062118" />
+            <rect x="3" y="8" width="10" height="2" fill="#062118" />
+            <rect x="5" y="10" width="6" height="2" fill="#062118" />
+            <rect x="7" y="12" width="2" height="2" fill="#062118" />
+          </svg>
+          <span>В шахту</span>
+        </button>
+        <button id="btn-open-upgrades" class="action-btn upgrade-btn">
+          <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="5" y="3" width="6" height="2" fill="#1a1206" />
+            <rect x="3" y="5" width="10" height="3" fill="#1a1206" />
+            <rect x="2" y="8" width="12" height="5" fill="#1a1206" />
+            <rect x="6" y="9" width="4" height="4" fill="#fde047" />
+          </svg>
+          <span>База</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Табличка выбора станции лифта на поверхности (появляется после прокачки троса) -->
+    <div id="hud-station-bar" class="hud-station-bar hidden">
+      <span class="hud-station-label">СТАНЦИЯ СПУСКА:</span>
+      <div id="hud-station-buttons" class="station-buttons"></div>
+    </div>
+
+    <!-- Табличка лифта при касании внизу шахты -->
+    <aside id="elevator-prompt" class="elevator-prompt hidden" role="dialog" aria-label="Лифт на поверхность">
+      <div class="hazard-strip" aria-hidden="true"></div>
+      <div class="elevator-prompt-body">
+        <div class="elevator-prompt-head">
+          <span class="elevator-prompt-icon" aria-hidden="true">
+            <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+              <rect x="7" y="2" width="2" height="2" fill="#fde047" />
+              <rect x="5" y="4" width="6" height="2" fill="#fbbf24" />
+              <rect x="3" y="6" width="10" height="2" fill="#f59e0b" />
+              <rect x="6" y="8" width="4" height="6" fill="#d97706" />
+            </svg>
+          </span>
+          <div>
+            <div class="elevator-prompt-title">Подняться на поверхность?</div>
+          </div>
+        </div>
+        <div class="elevator-prompt-actions">
+          <button id="btn-elevator-up" class="primary-btn elevator-up-btn">
+            Подняться <span class="key-hint">[E]</span>
+          </button>
+          <button id="btn-elevator-stay" class="secondary-btn">
+            Остаться
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Короткий онбординг в первые 30 секунд (2 шага со стрелкой) -->
+    <div id="onboarding-tip" class="onboarding-tip hidden" role="status" aria-live="polite">
+      <span id="onboarding-arrow" class="onboarding-arrow" aria-hidden="true">▲</span>
+      <span id="onboarding-text">Нажми «В шахту» или ↓, чтобы спуститься</span>
+    </div>
+
+    <!-- Хотбар предметов под землёй (клавиши 1–4 или клик/тап) -->
+    <nav id="item-hotbar" class="item-hotbar hidden" aria-label="Снаряжение"></nav>
+
+    <!-- Подсказка управления для ПК (скрывается на тач-устройствах) -->
+    <div id="controls-hint" class="controls-hint">
+      WASD / Стрелки или Мышь — бурить • 1–4 — предметы • Q — задания • B — телепорт / база
+    </div>
+
+    <!-- Виртуальный тач-стик для мобильных -->
+    <div id="touch-joystick" class="touch-joystick hidden">
+      <div class="joystick-base">
+        <div id="joystick-knob" class="joystick-knob"></div>
+      </div>
+    </div>
+
+    <!-- Панель базы / улучшений -->
+    <section id="modal-base" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="hazard-strip" aria-hidden="true"></div>
+        <div class="modal-inner">
+          <div class="modal-header">
+            <div>
+              <h2>БУРОВАЯ БАЗА</h2>
+              <p class="modal-subtitle">Продавайте руду и улучшайте технику</p>
+            </div>
+            <button id="btn-close-base" class="close-btn" aria-label="Закрыть">✕</button>
+          </div>
+
+          <!-- Блок продажи груза (если есть руда) -->
+          <div id="cargo-sell-box" class="cargo-sell-box hidden">
+            <div class="sell-info">
+              <div class="sell-title">ДОБЫТАЯ РУДА ГОТОВА К ПРОДАЖЕ</div>
+              <div id="sell-breakdown" class="sell-breakdown"></div>
+            </div>
+            <div class="sell-actions">
+              <button id="btn-sell-normal" class="primary-btn">
+                Продать (<span id="sell-value">0</span>)
+              </button>
+              <button id="btn-sell-x2" class="bonus-btn big-bonus-btn">
+                Продать x2 (<span id="sell-value-x2">0</span>)
+              </button>
+            </div>
+          </div>
+
+          <!-- Сетка улучшений -->
+          <div id="upgrades-grid" class="upgrades-grid"></div>
+
+          <!-- Снаряжение и покупаемые предметы (задел под инвентарь) -->
+          <div class="shop-section">
+            <div class="shop-section-title">СНАРЯЖЕНИЕ И ПРЕДМЕТЫ</div>
+            <div id="items-grid" class="items-grid"></div>
+          </div>
+
+          <!-- Выбор станции спуска (если открыто >1 уровня лифта) -->
+          <div id="elevator-station-picker" class="station-picker hidden">
+            <div class="shop-section-title">СТАНЦИЯ СПУСКА ЛИФТА</div>
+            <div id="station-buttons" class="station-buttons"></div>
+          </div>
+
+          <div class="modal-footer">
+            <button id="btn-start-dig" class="primary-btn full-width">
+              В шахту!
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Панель заданий и наград (6 этапов × 3 задания) -->
+    <section id="modal-quests" class="modal-overlay hidden" role="dialog" aria-label="Задания и награды">
+      <div class="modal-card quests-card">
+        <div class="hazard-strip" aria-hidden="true"></div>
+        <div class="modal-inner">
+          <div class="modal-header">
+            <div>
+              <h2>ЗАДАНИЯ И НАГРАДЫ</h2>
+              <p id="quests-tier-subtitle" class="modal-subtitle">Этап 1 из 6 — Первые шаги</p>
+            </div>
+            <button id="btn-close-quests" class="close-btn" aria-label="Закрыть">✕</button>
+          </div>
+
+          <div id="quests-tier-pips" class="quests-tier-pips"></div>
+
+          <div id="quests-list" class="quests-list"></div>
+
+          <p id="quests-footer-hint" class="quests-footer-hint">
+            Соберите все 3 награды этапа, чтобы открыть следующий уровень заданий!
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Модалка победы: Ядро планеты достигнуто! -->
+    <section id="modal-victory" class="modal-overlay hidden" role="dialog" aria-label="Ядро планеты достигнуто">
+      <div class="modal-card victory-card">
+        <div class="hazard-strip victory" aria-hidden="true"></div>
+        <div class="modal-inner">
+          <div class="victory-header">
+            <div class="victory-emblem" aria-hidden="true">
+              <svg class="px-svg xl" viewBox="0 0 16 16" shape-rendering="crispEdges">
+                <rect x="7" y="1" width="2" height="2" fill="#fffbeb" />
+                <rect x="6" y="3" width="4" height="2" fill="#fef08a" />
+                <rect x="4" y="5" width="8" height="3" fill="#facc15" />
+                <rect x="2" y="7" width="12" height="3" fill="#f97316" />
+                <rect x="4" y="10" width="8" height="2" fill="#ea580c" />
+                <rect x="6" y="12" width="4" height="2" fill="#9a3412" />
+                <rect x="6" y="6" width="4" height="3" fill="#fffbeb" />
+              </svg>
+            </div>
+            <h2>ЯДРО ПЛАНЕТЫ ДОСТИГНУТО!</h2>
+            <p class="modal-subtitle">Все слои пройдены — вы покорили самую глубину шахты!</p>
+          </div>
+
+          <div class="victory-reward-box">
+            <span class="victory-reward-label">НАГРАДА ЗА ПОКОРЕНИЕ ЯДРА</span>
+            <span class="victory-reward-amount">
+              +<span id="victory-reward-money">15000</span>
+              <span class="coin-dot" aria-hidden="true"></span>
+            </span>
+          </div>
+
+          <div class="victory-stats-grid">
+            <div class="victory-stat-tile">
+              <span class="victory-stat-label">ВРЕМЯ ДО ЯДРА</span>
+              <strong id="victory-time" class="victory-stat-val">00:00</strong>
+            </div>
+            <div class="victory-stat-tile">
+              <span class="victory-stat-label">ДОБЫТО РУДЫ</span>
+              <strong id="victory-ores" class="victory-stat-val">0 шт.</strong>
+            </div>
+            <div class="victory-stat-tile">
+              <span class="victory-stat-label">ЗАРАБОТАНО</span>
+              <strong id="victory-earned" class="victory-stat-val">0</strong>
+            </div>
+            <div class="victory-stat-tile">
+              <span class="victory-stat-label">МАКС. ГЛУБИНА</span>
+              <strong id="victory-depth" class="victory-stat-val">200 м</strong>
+            </div>
+          </div>
+
+          <div id="victory-actions" class="victory-actions">
+            <button id="btn-victory-continue" class="primary-btn">
+              Продолжить копать
+            </button>
+            <button id="btn-victory-restart" class="secondary-btn">
+              Начать заново
+            </button>
+          </div>
+
+          <div id="victory-restart-confirm" class="victory-confirm-box hidden">
+            <p class="victory-confirm-text">Сбросить весь прогресс и создать новую шахту?</p>
+            <div class="victory-confirm-actions">
+              <button id="btn-victory-restart-yes" class="danger-btn">
+                Да, начать заново
+              </button>
+              <button id="btn-victory-restart-no" class="secondary-btn">
+                Отмена
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Приветствие — краткий гайд при первом входе -->
+    <section id="modal-welcome" class="modal-overlay hidden" role="dialog" aria-label="Добро пожаловать">
+      <div class="modal-card welcome-card">
+        <div class="hazard-strip" aria-hidden="true"></div>
+        <div class="modal-inner">
+          <div class="welcome-header">
+            <h2>БУР ДО ЯДРА</h2>
+            <p class="modal-subtitle">Краткий инструктаж перед первым спуском</p>
+          </div>
+
+          <div class="welcome-list">
+            <div class="welcome-step">
+              <div class="welcome-icon" aria-hidden="true">
+                <svg class="px-svg lg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+                  <rect x="2" y="4" width="4" height="8" fill="#64748b" />
+                  <rect x="6" y="5" width="3" height="6" fill="#94a3b8" />
+                  <rect x="9" y="6" width="3" height="4" fill="#cbd5e1" />
+                  <rect x="12" y="7" width="2" height="2" fill="#f8fafc" />
+                </svg>
+              </div>
+              <div class="welcome-text">
+                <strong>Бурение и добыча</strong>
+                <span>Управляй буром клавишами <b>WASD / стрелками</b>, мышью или тач-стиком. Удерживай бур на рудной жиле, чтобы высверлить её.</span>
+              </div>
+            </div>
+
+            <div class="welcome-step">
+              <div class="welcome-icon" aria-hidden="true">
+                <svg class="px-svg lg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+                  <rect x="4" y="2" width="6" height="2" fill="#94a3b8" />
+                  <rect x="3" y="4" width="8" height="10" fill="#dc2626" />
+                  <rect x="4" y="5" width="2" height="8" fill="#f87171" />
+                  <rect x="6" y="7" width="4" height="4" fill="#fbbf24" />
+                  <rect x="11" y="5" width="2" height="5" fill="#cbd5e1" />
+                </svg>
+              </div>
+              <div class="welcome-text">
+                <strong>Топливо и маршруты</strong>
+                <span>По готовым туннелям бур почти не тратит топливо, а вот твёрдая порода не по уровню быстро сжигает бак.</span>
+              </div>
+            </div>
+
+            <div class="welcome-step">
+              <div class="welcome-icon" aria-hidden="true">
+                <svg class="px-svg lg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+                  <rect x="6" y="1" width="4" height="2" fill="#e0f2fe" />
+                  <rect x="4" y="3" width="8" height="2" fill="#38bdf8" />
+                  <rect x="6" y="5" width="4" height="6" fill="#7dd3fc" />
+                  <rect x="3" y="11" width="10" height="2" fill="#38bdf8" />
+                  <rect x="2" y="13" width="12" height="2" fill="#0284c7" />
+                </svg>
+              </div>
+              <div class="welcome-text">
+                <strong>Лифт и телепорт</strong>
+                <span>Возвращайся к шахтному лифту на бесплатный подъём или используй <b>Телепорт</b> (<b>B</b>) — его можно докупать на базе.</span>
+              </div>
+            </div>
+
+            <div class="welcome-step">
+              <div class="welcome-icon" aria-hidden="true">
+                <svg class="px-svg lg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+                  <rect x="5" y="2" width="6" height="2" fill="#fef08a" />
+                  <rect x="3" y="4" width="10" height="4" fill="#f59e0b" />
+                  <rect x="5" y="8" width="6" height="4" fill="#d97706" />
+                  <rect x="6" y="5" width="2" height="2" fill="#fffbeb" />
+                </svg>
+              </div>
+              <div class="welcome-text">
+                <strong>Цель — Ядро на 200 м</strong>
+                <span>Продавай руду, прокачивай бур, бак, отсек и углубляй <b>Трос лифта</b>, чтобы добраться до Ядра планеты!</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button id="btn-welcome-start" class="primary-btn full-width">
+              Поехали!
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Модалка «Нет топлива» -->
+    <section id="modal-out-of-fuel" class="modal-overlay hidden">
+      <div class="modal-card compact">
+        <div class="hazard-strip danger" aria-hidden="true"></div>
+        <div class="modal-inner">
+          <div class="oof-title-row">
+            <svg class="px-svg lg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+              <rect x="4" y="1" width="6" height="2" fill="#94a3b8" />
+              <rect x="3" y="3" width="8" height="11" fill="#dc2626" />
+              <rect x="4" y="4" width="2" height="9" fill="#f87171" />
+              <rect x="6" y="6" width="4" height="4" fill="#fbbf24" />
+              <rect x="11" y="4" width="2" height="6" fill="#cbd5e1" />
+              <rect x="12" y="9" width="2" height="2" fill="#fbbf24" />
+            </svg>
+            <h2>НЕТ ТОПЛИВА</h2>
+          </div>
+          <p id="oof-record" class="oof-record hidden"></p>
+          <div class="oof-actions">
+            <button id="btn-oof-teleport" class="primary-btn hidden">
+              <span id="oof-teleport-label">Телепорт на базу (1 шт.)</span>
+            </button>
+            <button id="btn-oof-teleport-ad" class="bonus-btn big-bonus-btn">
+              <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+                <rect x="6" y="1" width="4" height="2" fill="#e0f2fe" />
+                <rect x="4" y="3" width="8" height="2" fill="#38bdf8" />
+                <rect x="6" y="5" width="4" height="6" fill="#7dd3fc" />
+                <rect x="3" y="11" width="10" height="2" fill="#38bdf8" />
+                <rect x="2" y="13" width="12" height="2" fill="#0284c7" />
+              </svg>
+              <span id="oof-teleport-ad-label">Телепорт на базу <span class="bonus-tag">[Реклама]</span></span>
+            </button>
+            <button id="btn-oof-refuel" class="bonus-btn big-bonus-btn">
+              <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+                <rect x="2" y="3" width="12" height="9" fill="#1e1b4b" />
+                <rect x="1" y="2" width="14" height="1" fill="#ddd6fe" />
+                <rect x="1" y="12" width="14" height="1" fill="#a78bfa" />
+                <rect x="1" y="3" width="1" height="9" fill="#ddd6fe" />
+                <rect x="14" y="3" width="1" height="9" fill="#a78bfa" />
+                <rect x="6" y="5" width="2" height="5" fill="#fde047" />
+                <rect x="8" y="6" width="2" height="3" fill="#fde047" />
+                <rect x="10" y="7" width="1" height="1" fill="#fde047" />
+                <rect x="5" y="13" width="6" height="2" fill="#c4b5fd" />
+              </svg>
+              <span>Дозаправка под землёй (+70% бака)</span>
+            </button>
+            <button id="btn-oof-base" class="secondary-btn">
+              <svg class="px-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+                <rect x="7" y="2" width="2" height="10" fill="#e2e8f0" />
+                <rect x="5" y="4" width="6" height="2" fill="#e2e8f0" />
+                <rect x="3" y="6" width="10" height="2" fill="#94a3b8" />
+                <rect x="3" y="12" width="10" height="2" fill="#64748b" />
+              </svg>
+              <span id="oof-evac-label">Аварийная эвакуация (−70% руды)</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Оверлей заглушки рекламы -->
+    <section id="modal-ad-stub" class="modal-overlay hidden">
+      <div class="modal-card compact ad-stub-card">
+        <div class="hazard-strip ad" aria-hidden="true"></div>
+        <div class="modal-inner">
+          <div class="ad-spinner" aria-hidden="true">
+            <svg class="px-svg xl" viewBox="0 0 16 16" shape-rendering="crispEdges">
+              <rect x="1" y="2" width="14" height="10" fill="#4c1d95" />
+              <rect x="2" y="3" width="12" height="8" fill="#1e1b4b" />
+              <rect x="1" y="2" width="14" height="1" fill="#c4b5fd" />
+              <rect x="6" y="5" width="2" height="4" fill="#fde047" />
+              <rect x="8" y="6" width="2" height="2" fill="#fde047" />
+              <rect x="4" y="13" width="8" height="2" fill="#8b5cf6" />
+            </svg>
+          </div>
+          <h3>РЕКЛАМНЫЙ БЛОК (SDK)</h3>
+          <p id="ad-stub-desc" class="modal-subtitle">Имитация Rewarded-рекламы...</p>
+          <div class="ad-progress-track">
+            <div id="ad-progress-fill" class="ad-progress-fill"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Блокировщик портретной ориентации на мобильных устройствах -->
+    <section id="rotate-overlay" class="rotate-overlay hidden" role="alertdialog" aria-modal="true" aria-label="Поверните устройство">
+      <div class="rotate-card">
+        <div class="hazard-strip" aria-hidden="true"></div>
+        <div class="rotate-inner">
+          <div class="rotate-phone-anim" aria-hidden="true">
+            <svg class="px-svg rotate-phone-svg" viewBox="0 0 24 24" shape-rendering="crispEdges">
+              <rect x="7" y="2" width="10" height="20" fill="#07090d" />
+              <rect x="8" y="3" width="8" height="18" fill="#475569" />
+              <rect x="9" y="5" width="6" height="13" fill="#0f172a" />
+              <rect x="10" y="6" width="4" height="2" fill="#38bdf8" />
+              <rect x="10" y="9" width="4" height="4" fill="#f59e0b" />
+              <rect x="10" y="14" width="4" height="3" fill="#334155" />
+              <rect x="11" y="19" width="2" height="1" fill="#cbd5e1" />
+            </svg>
+          </div>
+          <h2>ПОВЕРНИТЕ ЭКРАН</h2>
+          <p class="rotate-desc">Игра «Бур до ядра» работает на телефонах только в горизонтальном режиме.</p>
+          <div class="rotate-hint">Поверните устройство набок ↻</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
