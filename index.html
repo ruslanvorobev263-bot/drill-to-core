@@ -15,9 +15,17 @@
     <!-- Верхний HUD -->
     <header id="hud-top">
       <div class="hud-group">
-        <div class="stat-pill money" title="Монеты">
-          <span class="coin-dot" aria-hidden="true"></span>
-          <span id="ui-money">0</span>
+        <div class="stat-pill money" title="Монеты и ближайшая цель улучшения">
+          <div class="money-top-row">
+            <span class="coin-dot" aria-hidden="true"></span>
+            <span id="ui-money">0</span>
+          </div>
+          <div id="ui-upg-goal" class="upg-goal-row">
+            <span id="ui-upg-goal-label" class="upg-goal-label">🎯 Цель: 0%</span>
+            <div class="core-goal-track">
+              <div id="ui-upg-goal-fill" class="upg-goal-fill"></div>
+            </div>
+          </div>
         </div>
         <div class="stat-pill depth" title="Глубина и прогресс до Ядра (200 м)">
           <div class="depth-top-row">

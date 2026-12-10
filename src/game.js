@@ -6,6 +6,7 @@ import {
   MAX_ROWS,
   CORE_TARGET_DEPTH,
   ORES,
+  LAYERS,
   UPGRADE_DEFS,
   ITEM_DEFS,
   TELEPORT_TIERS,
@@ -295,6 +296,9 @@ export class Game {
   _bindUI() {
     this.ui = {
       money: document.getElementById('ui-money'),
+      upgGoalRow: document.getElementById('ui-upg-goal'),
+      upgGoalLabel: document.getElementById('ui-upg-goal-label'),
+      upgGoalFill: document.getElementById('ui-upg-goal-fill'),
       depth: document.getElementById('ui-depth'),
       maxDepth: document.getElementById('ui-max-depth'),
       coreGoalRow: document.getElementById('ui-core-goal'),
@@ -1826,19 +1830,78 @@ export class Game {
     this._setUiText('depth', this.ui.depth, `${depthMeters} м`);
     this._setUiText('maxDepth', this.ui.maxDepth, `(рекорд: ${this.save.maxDepth} м)`);
 
-    // Индикатор прогресса цели до Ядра (200 м)
+    // Индикатор прогресса до ближайшего доступного улучшения (с учётом руды в отсеке)
+    if (this.ui.upgGoalRow && this.ui.upgGoalLabel && this.ui.upgGoalFill) {
+      let cargoRaw = 0;
+      for (let i = 0; i < this.cargo.length; i++) {
+        const o = ORES[this.cargo[i]];
+        if (o) cargoRaw += o.value;
+      }
+      const effectiveMoney = this.save.money + Math.round(cargoRaw * stats.priceMultiplier);
+      const curQuestTier = this._getCurrentQuestTier();
+      let bestDef = null;
+      let bestCost = Infinity;
+      for (const def of UPGRADE_DEFS) {
+        const lvl = this.save.levels[def.id] || 1;
+        if (lvl >= def.maxLevel) continue;
+        if (def.id === 'elevator' && curQuestTier < getRequiredQuestTierForElevator(lvl + 1)) {
+          continue;
+        }
+        const cost = getUpgradeCost(def, lvl);
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestDef = def;
+        }
+      }
+      if (bestDef) {
+        const ready = effectiveMoney >= bestCost;
+        const pct = ready ? 100 : Math.max(0, Math.min(99, Math.round((effectiveMoney / bestCost) * 100)));
+        this._setUiClass('upgReady', this.ui.upgGoalRow, 'is-ready', ready);
+        this._setUiWidth('upgFill', this.ui.upgGoalFill, `${pct}%`);
+        this._setUiText(
+          'upgLabel',
+          this.ui.upgGoalLabel,
+          ready ? `✓ Хватает: ${bestDef.name}!` : `${bestDef.icon} ${bestDef.name}: ${pct}%`
+        );
+      } else {
+        this._setUiClass('upgReady', this.ui.upgGoalRow, 'is-ready', true);
+        this._setUiWidth('upgFill', this.ui.upgGoalFill, '100%');
+        this._setUiText('upgLabel', this.ui.upgGoalLabel, 'ВСЕ УЛУЧШЕНИЯ МАКС. ✓');
+      }
+    }
+
+    // Индикатор прогресса до ближайшего слоя (а в финальном слое — до Ядра 200 м)
     if (this.ui.coreGoalRow && this.ui.coreGoalLabel && this.ui.coreGoalFill) {
       const reached = Boolean(this.save.coreReached);
-      const pct = reached
-        ? 100
-        : Math.max(0, Math.min(99, Math.round((this.save.maxDepth / CORE_TARGET_DEPTH) * 100)));
-      this._setUiClass('coreReached', this.ui.coreGoalRow, 'is-reached', reached);
-      this._setUiWidth('coreFill', this.ui.coreGoalFill, `${pct}%`);
-      this._setUiText(
-        'coreLabel',
-        this.ui.coreGoalLabel,
-        reached ? 'ЯДРО ДОСТИГНУТО ✓' : `ЯДРО 200 м • ${pct}%`
-      );
+      let nextLayer = null;
+      let prevMin = 0;
+      if (!reached) {
+        for (let i = 0; i < LAYERS.length; i++) {
+          if (this.save.maxDepth < LAYERS[i].minRow) {
+            nextLayer = LAYERS[i];
+            prevMin = i > 0 ? LAYERS[i - 1].minRow : 0;
+            break;
+          }
+        }
+      }
+      if (reached) {
+        this._setUiClass('coreReached', this.ui.coreGoalRow, 'is-reached', true);
+        this._setUiWidth('coreFill', this.ui.coreGoalFill, '100%');
+        this._setUiText('coreLabel', this.ui.coreGoalLabel, 'ЯДРО ДОСТИГНУТО ✓');
+      } else if (nextLayer) {
+        const pct = Math.max(
+          0,
+          Math.min(99, Math.round(((this.save.maxDepth - prevMin) / Math.max(1, nextLayer.minRow - prevMin)) * 100))
+        );
+        this._setUiClass('coreReached', this.ui.coreGoalRow, 'is-reached', false);
+        this._setUiWidth('coreFill', this.ui.coreGoalFill, `${pct}%`);
+        this._setUiText('coreLabel', this.ui.coreGoalLabel, `ДО СЛОЯ ${nextLayer.minRow} м • ${pct}%`);
+      } else {
+        const pct = Math.max(0, Math.min(99, Math.round((this.save.maxDepth / CORE_TARGET_DEPTH) * 100)));
+        this._setUiClass('coreReached', this.ui.coreGoalRow, 'is-reached', false);
+        this._setUiWidth('coreFill', this.ui.coreGoalFill, `${pct}%`);
+        this._setUiText('coreLabel', this.ui.coreGoalLabel, `ЯДРО 200 м • ${pct}%`);
+      }
     }
 
     const rawFuelPct = Math.max(0, Math.min(100, (this.fuel / stats.maxFuel) * 100));

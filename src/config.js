@@ -140,7 +140,7 @@ export const ORES = {
   gold: {
     id: 'gold',
     name: 'Золото',
-    value: 72,
+    value: 85,
     hardness: 4.2,
     mineHp: 2.85,
     color: '#facc15',
@@ -154,7 +154,7 @@ export const ORES = {
   ruby: {
     id: 'ruby',
     name: 'Рубин',
-    value: 150,
+    value: 190,
     hardness: 8.5,
     mineHp: 5.3,
     color: '#f43f5e',
@@ -168,7 +168,7 @@ export const ORES = {
   diamond: {
     id: 'diamond',
     name: 'Алмаз',
-    value: 310,
+    value: 410,
     hardness: 15.0,
     mineHp: 9.2,
     color: '#38bdf8',
@@ -182,7 +182,7 @@ export const ORES = {
   corenite: {
     id: 'corenite',
     name: 'Ядронит',
-    value: 650,
+    value: 850,
     hardness: 21.0,
     mineHp: 13.5,
     color: '#fb923c',

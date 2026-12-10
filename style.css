@@ -217,6 +217,46 @@ body {
 
 .stat-pill.money {
   color: #fde047;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 5px 11px 6px;
+}
+
+.money-top-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.upg-goal-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.upg-goal-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.upg-goal-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8 0%, #818cf8 100%);
+  transition: width 0.2s steps(14, end);
+}
+
+.upg-goal-row.is-ready .upg-goal-label {
+  color: #4ade80;
+}
+
+.upg-goal-row.is-ready .upg-goal-fill {
+  width: 100% !important;
+  background: linear-gradient(90deg, #16a34a 0%, #4ade80 65%, #fde047 100%);
 }
 
 .stat-pill.depth {
@@ -2267,6 +2307,7 @@ button:disabled {
     height: 28px;
   }
 
+  .stat-pill.money,
   .stat-pill.depth {
     padding: 3px 8px 4px;
     gap: 2px;
@@ -2343,6 +2384,7 @@ button:disabled {
       0 3px 0 rgba(5, 7, 12, 0.9);
   }
 
+  .stat-pill.money,
   .stat-pill.depth {
     padding: 3px 8px 4px;
     gap: 2px;
