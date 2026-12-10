@@ -1698,21 +1698,19 @@ export class Game {
         const cost = getItemCost(def, this.save.maxDepth);
         const canBuy = !isFull && this.save.money >= cost;
         const iconSvg = this._getItemIconSvg(def.id);
-        const adButtonHtml = def.isTeleport
-          ? `<button
-              class="ad-btn item-ad-btn"
-              data-item-ad="${def.id}"
-              ${isFull || remAdSec > 0 ? 'disabled' : ''}
-            >
-              ${
-                isFull
-                  ? 'МАКСИМУМ'
-                  : remAdSec > 0
-                  ? `<span>Реклама</span> <span class="ad-tag">[${formatCooldownMMSS(remAdSec)}]</span>`
-                  : `<span>+1</span> <span class="ad-tag">[Реклама]</span>`
-              }
-            </button>`
-          : '';
+        const adButtonHtml = `<button
+          class="ad-btn item-ad-btn"
+          data-item-ad="${def.id}"
+          ${isFull || remAdSec > 0 ? 'disabled' : ''}
+        >
+          ${
+            isFull
+              ? 'МАКСИМУМ'
+              : remAdSec > 0
+              ? `<span>Реклама</span> <span class="ad-tag">[${formatCooldownMMSS(remAdSec)}]</span>`
+              : `<span>+1</span> <span class="ad-tag">[Реклама]</span>`
+          }
+        </button>`;
         return `
           <div class="item-card">
             <div class="item-info">
@@ -1743,16 +1741,16 @@ export class Game {
       this.ui.itemsGrid.querySelectorAll('.item-ad-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const itemId = btn.dataset.itemAd;
-          const tpDef = TELEPORT_TIERS.find((item) => item.id === itemId);
-          if (!tpDef) return;
+          const itemDef = ITEM_DEFS.find((item) => item.id === itemId);
+          if (!itemDef) return;
           if (this.getTeleportAdRemainingSec() > 0) return;
           const cur = this.getItemCount(itemId);
-          if (cur >= tpDef.maxStack) return;
+          if (cur >= itemDef.maxStack) return;
 
           audio.init();
           sdk.showRewardedAd(itemId, () => {
             if (!this.save.items) this.save.items = {};
-            this.save.items[itemId] = Math.min(tpDef.maxStack, cur + 1);
+            this.save.items[itemId] = Math.min(itemDef.maxStack, cur + 1);
             this.save.lastTeleportAdAt = Date.now();
             saveProgress(this.save);
             audio.playUpgrade();
