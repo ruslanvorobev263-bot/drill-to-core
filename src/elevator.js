@@ -254,6 +254,8 @@ export class Elevator {
       // При ручном спуске можно передумать и нажать ВВЕРХ
       if (inputDir.y < -0.55) {
         this.state = 'ASCENDING';
+        this.targetY = ELEVATOR_TOP_Y;
+        this.startRideY = this.y;
         if (audio && audio.playElevatorStart) audio.playElevatorStart('up');
       }
     }
